@@ -11,7 +11,7 @@ import { usePageRefresh } from '../hooks/usePageRefresh'
 import { platformMetricsService } from '../services/platformMetrics'
 import { rayernService } from '../services/rayern'
 import { completeDailySeries, groupByMonth, groupByWeek, summariseTrend } from '../lib/period'
-import { formatCount, formatNumber, rayernReasonText, timeAgo } from '../lib/utils'
+import { formatCount, formatDate, formatNumber, rayernReasonText, timeAgo } from '../lib/utils'
 
 type Grouping = 'daily' | 'weekly' | 'monthly'
 
@@ -32,6 +32,7 @@ export function AcquisitionPage() {
   usePageRefresh([metricsQ, instQ])
 
   const funnel = instQ.data?.blocks.funnel ?? null
+  const userActivity = instQ.data?.analytics?.userActivity ?? null
   const funnelReceived = instQ.data?.received.includes('funnel') ?? false
   const funnelReason = instQ.error
     ? `Instrumentation could not be loaded: ${instQ.error}`
@@ -316,11 +317,81 @@ export function AcquisitionPage() {
             required="First-touch referrer/UTM captured at registration and reported in Rayern’s `funnel.topSources`."
           />
         )}
-        <UnavailablePanel
-          title="New vs returning users"
-          reason="Rayern now records activity events, but the metrics payload exposes only active-user counts and weekly cohorts — there is no new-versus-returning split to report."
-          required="An aggregate that splits DAU/WAU/MAU into first-time and returning owners for each period."
-        />
+        <Card>
+          <CardHeader
+            title="New vs returning active users"
+            subtitle="Distinct owners with at least one meaningful product action, split by whether that owner's first-ever activity falls in the week"
+            actions={
+              userActivity && userActivity.available ? (
+                <Badge tone="green">Rayern reported</Badge>
+              ) : (
+                <Badge tone="neutral">Awaiting sync</Badge>
+              )
+            }
+          />
+          <CardBody>
+            {instQ.loading ? (
+              <LoadingBlock rows={4} />
+            ) : userActivity === null || !userActivity.available ? (
+              <UnavailablePanel
+                title="New vs returning active users"
+                reason={
+                  instQ.error
+                    ? `Instrumentation could not be loaded: ${instQ.error}`
+                    : instQ.data?.analyticsUnavailable?.includes('userActivity')
+                      ? 'Rayern reported this block as unavailable — its activity aggregation failed upstream for this snapshot.'
+                      : rayernReasonText(userActivity === null ? 'not_reported' : userActivity.reason)
+                }
+                required="Rayern’s `userActivity` analytics block, which splits active owners into first-time and returning per UTC day and week."
+              />
+            ) : (
+              <>
+                <dl className="grid grid-cols-3 gap-3 text-sm">
+                  {[
+                    { label: 'New active', value: userActivity.totals.newUsers },
+                    { label: 'Returning active', value: userActivity.totals.returningUsers },
+                    { label: 'Active (sum of days)', value: userActivity.totals.activeUsers },
+                  ].map((row) => (
+                    <div key={row.label} className="rounded-md border border-ink-200 bg-ivory-50 px-3 py-2.5">
+                      <dt className="text-[11px] font-medium uppercase tracking-[0.1em] text-ink-500">{row.label}</dt>
+                      <dd className="mt-1 font-display text-2xl leading-none tabular-nums text-ink-900">
+                        {formatCount(row.value)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                {userActivity.weekly.length > 0 ? (
+                  <div className="mt-4">
+                    <p className="mb-2 text-[11px] font-medium uppercase tracking-[0.12em] text-ink-500">
+                      Weekly active owners
+                    </p>
+                    <VolumeBarChart
+                      data={userActivity.weekly.map((w) => ({
+                        time: w.weekStart,
+                        newUsers: w.newUsers,
+                        returningUsers: w.returningUsers,
+                      }))}
+                      xKey="time"
+                      series={[
+                        { key: 'newUsers', name: 'New', color: '#B69A67' },
+                        { key: 'returningUsers', name: 'Returning', color: '#20201E' },
+                      ]}
+                    />
+                  </div>
+                ) : (
+                  <EmptyState title="No weekly activity" description="Rayern returned no weekly series for this window." />
+                )}
+                <MetricNote>
+                  Each owner counts once per day/week, so the “sum of days” total is a daily sum, not a distinct-user count.
+                  New = first-ever meaningful activity in the period; returning = earlier first activity. Logins, registration,
+                  onboarding and subscription events are not activity. Newest week:{' '}
+                  {userActivity.weekly.length > 0 ? formatDate(userActivity.weekly[userActivity.weekly.length - 1].weekStart) : '—'}.
+                  Definitions version {userActivity.definitionsVersion}.
+                </MetricNote>
+              </>
+            )}
+          </CardBody>
+        </Card>
       </div>
     </div>
   )

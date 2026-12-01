@@ -1,7 +1,8 @@
 /**
  * Rayern instrumentation routes (dashboard side, admin-only).
  *
- *   GET /rayern/blocks                — the 8 synced metric blocks (from pull-sync / snapshot ingestion)
+ *   GET /rayern/blocks                — the 8 synced metric blocks plus the 8 extended analytics
+ *                                       blocks and `analyticsMeta` (from pull-sync / snapshot ingestion)
  *   GET /rayern/logs                  — cached log entries from the local database (no outbound Rayern call)
  *   GET /rayern/synthetic-monitoring  — locally stored synthetic block from the last snapshot (no outbound Rayern call)
  *   GET /rayern/sync-diagnostics      — this backend's own failed outbound calls
@@ -23,6 +24,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod'
 import { readInstrumentationBlocks, readCachedRayernLogs } from '../rayernSync'
+import { readAnalyticsBlocks, normalizeAnalytics } from '../analytics'
 import { getIngestionStatus } from '../rayernIngestion'
 import { normalizeInstrumentation, normalizeSynthetic } from '../instrumentation'
 import { listSyncDiagnostics, MAX_SYNC_DIAGNOSTICS } from '../syncDiagnostics'
@@ -40,12 +42,28 @@ export const rayernInternalRouter = Router()
  */
 rayernInternalRouter.get('/blocks', async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const { blocks, syncedAt } = await readInstrumentationBlocks()
+    const [{ blocks, syncedAt }, analyticsStored] = await Promise.all([
+      readInstrumentationBlocks(),
+      readAnalyticsBlocks(),
+    ])
+    const analytics = normalizeAnalytics(analyticsStored)
     res.json({
       blocks: normalizeInstrumentation(blocks),
       syncedAt,
       /** Which keys were actually synchronized (absent = never received). */
       received: Object.keys(blocks).sort(),
+      /**
+       * Extended analytics, validated and stored from the same snapshots.
+       * A block is `null` when it is absent or was explicitly unavailable
+       * upstream — never an empty object and never zeroed figures.
+       */
+      analytics: analytics.analytics,
+      analyticsMeta: analytics.meta,
+      analyticsReceived: analytics.received,
+      analyticsUnavailable: analytics.unavailable,
+      analyticsSyncedAt: analytics.syncedAt,
+      definitionsVersion: analytics.definitionsVersion,
+      analyticsGeneratedAt: analytics.generatedAt,
     })
   } catch (err) {
     next(err)

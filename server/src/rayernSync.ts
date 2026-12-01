@@ -9,6 +9,7 @@ import {
   type SyncDiagnosticOutcome,
 } from './syncDiagnostics'
 import { logOutboundRayern } from './requestContext'
+import { extractAnalytics, storeAnalytics } from './analytics'
 
 /**
  * Approved aggregate contract for the Rayern pull-sync.
@@ -530,6 +531,9 @@ export function describeSyncShape(raw: unknown): string {
   const instrumented = extractInstrumentation(inner)
   if (instrumented.present.length > 0) flags.push(`instrumentation=${instrumented.present.length}`)
   if (instrumented.rejected.length > 0) flags.push(`instrumentationRejected=${instrumented.rejected.length}`)
+  const analytics = extractAnalytics(inner)
+  if (analytics.present.length > 0) flags.push(`analytics=${analytics.present.length}`)
+  if (analytics.rejected.length > 0) flags.push(`analyticsRejected=${analytics.rejected.length}`)
   if (Object.keys(inner).length === 0) flags.push('container=empty')
   return flags.join(' ') || 'unrecognized'
 }
@@ -964,6 +968,24 @@ export async function syncOnce(trigger: 'scheduled' | 'manual' | 'boot'): Promis
       }
     }
     sections.push(...instrumentationSections)
+
+    // Extended analytics blocks are additive like instrumentation: each block
+    // is validated on its own and stored under its own key, so an invalid or
+    // absent block can neither fail the core sync nor erase the last valid one.
+    const analytics = extractAnalytics(unwrapped.value)
+    if (analytics.rejected.length > 0) {
+      // Field paths only — never payload values.
+      console.log(
+        `[dashboard-sync] analytics block(s) dropped (invalid shape): ${analytics.rejected.map((r) => `${r.key}(${r.reason})`).join(', ')}`,
+      )
+    }
+    if (analytics.present.length > 0) {
+      try {
+        sections.push(...(await storeAnalytics(analytics)))
+      } catch (storeErr) {
+        console.error('[dashboard-sync] failed to persist analytics blocks:', storeErr)
+      }
+    }
 
     console.log(
       `[dashboard-sync] Rayern metrics persisted: totalAccounts=${parsed.data.accounts ? parsed.data.accounts.totalAccounts : 'n/a'} sections=${sections.join(',') || 'none'}`,

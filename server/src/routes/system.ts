@@ -148,8 +148,8 @@ router.get('/overview', async (_req, res, next) => {
       kind: string
       status: string
       uptime_pct_30d: string
-      latency_p50: string
-      latency_p95: string
+      latency_p50: string | null
+      latency_p95: string | null
       last_incident_at: Date | null
     }>(
       `SELECT service, kind, status, uptime_pct_30d, latency_p50, latency_p95, last_incident_at
@@ -190,8 +190,8 @@ router.get('/overview', async (_req, res, next) => {
         dataSource: 'rayern-sync',
         reportedStatus: status === 'unknown' ? rayernReported : null,
         uptimePct30d: r.uptime_pct_30d === null ? null : Number(r.uptime_pct_30d),
-        latencyMsP50: Number(r.latency_p50),
-        latencyMsP95: Number(r.latency_p95),
+        latencyMsP50: r.latency_p50 === null ? null : Number(r.latency_p50),
+        latencyMsP95: r.latency_p95 === null ? null : Number(r.latency_p95),
         lastIncidentAt: r.last_incident_at ? r.last_incident_at.toISOString() : null,
         // Synced rows carry only Rayern's reported aggregates — no local
         // request-level series exists for them.

@@ -29,6 +29,8 @@ export function RetentionPage() {
   usePageRefresh([metricsQ, instQ])
 
   const engagement = instQ.data?.blocks.engagement ?? null
+  const dayN = instQ.data?.analytics?.retention ?? null
+  const ttfa = instQ.data?.analytics?.timeToFirstActivity ?? null
   const engagementReceived = instQ.data?.received.includes('engagement') ?? false
   const engagementReason = instQ.error
     ? `Instrumentation could not be loaded: ${instQ.error}`
@@ -94,6 +96,109 @@ export function RetentionPage() {
           </>
         )}
       </div>
+
+      {/* ---- Authoritative day-N retention (Rayern `retention` block) ------- */}
+      <Card>
+        <CardHeader
+          title="Day-N retention"
+          subtitle="Accounts with a meaningful activity day exactly N days after their registration day, grouped by Monday-start UTC registration week"
+          actions={
+            dayN && dayN.available ? (
+              <Badge tone="green">Rayern reported</Badge>
+            ) : (
+              <Badge tone="neutral">Awaiting sync</Badge>
+            )
+          }
+        />
+        <CardBody className="space-y-4">
+          {instQ.loading ? (
+            <LoadingBlock rows={4} />
+          ) : dayN === null || !dayN.available ? (
+            <UnavailablePanel
+              title="Day-N retention"
+              reason={
+                instQ.error
+                  ? `Instrumentation could not be loaded: ${instQ.error}`
+                  : instQ.data?.analyticsUnavailable?.includes('retention')
+                    ? 'Rayern reported this block as unavailable — the retention aggregation failed upstream for this snapshot.'
+                    : dayN === null
+                      ? rayernReasonText('not_reported')
+                      : rayernReasonText(dayN.reason)
+              }
+              required="Rayern’s `retention` analytics block (activity days relative to each account's registration day)."
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {(['d1', 'd7', 'd30'] as const).map((key) => {
+                  const row = dayN.summary[key]
+                  const label = key.toUpperCase().replace('D', 'D')
+                  return (
+                    <KpiCard
+                      key={key}
+                      label={`${label} retention`}
+                      value={row.retentionPct === null ? '—' : `${row.retentionPct.toFixed(1)}%`}
+                      sub={
+                        row.retainedUsers === null
+                          ? `${formatCount(row.cohortMembersConsidered)} cohort members · observation incomplete`
+                          : `${formatCount(row.retainedUsers)} of ${formatCount(row.cohortMembersConsidered)} cohort members`
+                      }
+                      note={row.insufficientObservation ? 'No cohort has reached this day yet — not a 0% result' : undefined}
+                      tone={row.insufficientObservation ? 'amber' : 'default'}
+                    />
+                  )
+                })}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-ink-200 bg-ivory-50 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+                      <th scope="col" className="px-3 py-2.5">Cohort week</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">Cohort size</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">D1</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">D7</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">D30</th>
+                      <th scope="col" className="px-3 py-2.5">Observation</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dayN.cohorts.map((cohort) => {
+                      const cell = (day: 'd1' | 'd7' | 'd30') => {
+                        if (!cohort.observationComplete[day]) return <span className="text-ink-400">immature</span>
+                        const pct = cohort.retentionPct[day]
+                        return pct === null ? '—' : `${pct.toFixed(1)}%`
+                      }
+                      const complete = ['d1', 'd7', 'd30'].every((d) => cohort.observationComplete[d])
+                      return (
+                        <tr key={cohort.weekStart} className="border-b border-ink-100 last:border-0">
+                          <td className="px-3 py-2.5 font-medium text-ink-800">{formatDate(cohort.weekStart)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">
+                            {formatCount(cohort.cohortSize)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{cell('d1')}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{cell('d7')}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{cell('d30')}</td>
+                          <td className="px-3 py-2.5">
+                            {complete ? <Badge tone="green">Fully observed</Badge> : <Badge tone="neutral">Immature</Badge>}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <MetricNote>
+                Dn means “had at least one meaningful activity day exactly n calendar days after registration”. “Immature” means
+                that day has not fully elapsed for every member of the cohort — it is missing data, never 0%. Window:{' '}
+                {dayN.window.cohortDays} days of registrations, days {dayN.window.retentionDays.join(', ')} · definitions{' '}
+                {dayN.definitionsVersion}. These are not the same metric as the Monday-start next-week cohorts below.
+              </MetricNote>
+            </>
+          )}
+        </CardBody>
+      </Card>
 
       {engagement !== null && engagement.available ? (
         <>
@@ -230,16 +335,80 @@ export function RetentionPage() {
             sub={summary.previousTotal === null ? 'No preceding-period coverage' : `Previous: ${formatNumber(summary.previousTotal)}`}
             delta={summary.delta}
           />
-          <UnavailablePanel
-            title="New vs returning active users"
-            reason="Rayern’s activity stream powers DAU/WAU/MAU and weekly cohorts, but the payload exposes no new-versus-returning split within those windows."
-            required="An active-user aggregate that separates first-time actors from returning actors per period."
-          />
-          <UnavailablePanel
-            title="Time to first meaningful activity"
-            reason="Requires both a registration timestamp and a first-activity timestamp; only the former exists."
-            required="A first-activation event with a timestamp, joined to the registration date."
-          />
+          <div className="rounded-lg border border-ink-200 bg-white px-4 py-3 text-xs text-ink-600">
+            <p className="font-medium text-ink-800">New vs returning active users</p>
+            <p className="mt-1 leading-relaxed">
+              Shown on the <span className="font-medium text-ink-700">Acquisition</span> page, where the active-owner split is
+              reported alongside the funnel.
+            </p>
+          </div>
+          <Card>
+            <CardHeader
+              title="Time to first meaningful activity"
+              subtitle="Registration → first qualifying product action"
+            />
+            <CardBody>
+              {instQ.loading ? (
+                <LoadingBlock rows={3} />
+              ) : ttfa === null ? (
+                <UnavailablePanel
+                  title="Time to first meaningful activity"
+                  reason={
+                    instQ.error
+                      ? `Instrumentation could not be loaded: ${instQ.error}`
+                      : instQ.data?.analyticsUnavailable?.includes('timeToFirstActivity')
+                        ? 'Rayern reported this block as unavailable — its aggregation failed upstream for this snapshot.'
+                        : rayernReasonText('not_reported')
+                  }
+                  required="Rayern’s `timeToFirstActivity` analytics block."
+                />
+              ) : (
+                <>
+                  <dl className="space-y-2 text-sm">
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-ink-600">Median days</dt>
+                      <dd className="font-medium tabular-nums text-ink-900">
+                        {ttfa.medianDays === null ? '—' : `${ttfa.medianDays.toFixed(1)}`}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-ink-600">Average / p90 days</dt>
+                      <dd className="font-medium tabular-nums text-ink-900">
+                        {ttfa.averageDays === null ? '—' : ttfa.averageDays.toFixed(1)} /{' '}
+                        {ttfa.p90Days === null ? '—' : ttfa.p90Days.toFixed(1)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-ink-600">Users with first activity</dt>
+                      <dd className="font-medium tabular-nums text-ink-900">
+                        {formatCount(ttfa.usersWithQualifyingAction)} of {formatCount(ttfa.eligibleUsers)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-ink-600">No qualifying activity</dt>
+                      <dd className="font-medium tabular-nums text-ink-900">
+                        {formatCount(ttfa.usersWithoutQualifyingAction)}
+                      </dd>
+                    </div>
+                  </dl>
+                  <MetricNote>
+                    Users without activity are counted separately — they are never treated as 0 days.
+                    {ttfa.pendingObservationUsers > 0
+                      ? ` ${formatCount(ttfa.pendingObservationUsers)} registered within the last day and are still pending observation.`
+                      : ''}{' '}
+                    {(() => {
+                      const mature = ttfa.byCohort.filter((c) => c.observationComplete)
+                      const immature = ttfa.byCohort.length - mature.length
+                      return `${mature.length} of ${ttfa.byCohort.length} cohorts are fully observed${
+                        immature > 0 ? `; ${immature} still inside their ${ttfa.window.observationDays ?? 14}-day window` : ''
+                      }.`
+                    })()}{' '}
+                    {ttfa.samples} samples · definitions {ttfa.definitionsVersion}.
+                  </MetricNote>
+                </>
+              )}
+            </CardBody>
+          </Card>
         </div>
       </div>
 

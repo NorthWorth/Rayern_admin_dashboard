@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
+import { KpiCard } from '../components/KpiCard'
 import { PageHeader, REPORTING_TIMEZONE } from '../components/PageHeader'
 import { MetricNote, UnavailablePanel } from '../components/UnavailablePanel'
 import { LoadingBlock, ErrorState } from '../components/ui/states'
@@ -9,7 +10,7 @@ import { usePageRefresh } from '../hooks/usePageRefresh'
 import { usersService } from '../services/users'
 import { revenueService } from '../services/revenue'
 import { rayernService } from '../services/rayern'
-import { formatNumber, rayernReasonText, timeAgo } from '../lib/utils'
+import { formatCount, formatDate, formatNumber, rayernReasonText, timeAgo } from '../lib/utils'
 
 type StageState = 'measured' | 'unavailable'
 
@@ -42,6 +43,7 @@ export function FunnelsPage() {
   usePageRefresh([usersQ, revenueQ, instQ])
 
   const funnel = instQ.data?.blocks.funnel ?? null
+  const activation = instQ.data?.analytics?.activation ?? null
   const funnelReceived = instQ.data?.received.includes('funnel') ?? false
   /** Why the funnel block itself is missing — never rendered as zeroes. */
   const funnelBlockReason = instQ.error
@@ -232,6 +234,105 @@ export function FunnelsPage() {
               ? ' Funnel-stage conversions appear once Rayern’s funnel block has been synchronized.'
               : ' Stages without data show “—” and are never counted as zero.'}
           </MetricNote>
+        </CardBody>
+      </Card>
+
+      {/* -------- Authoritative activation (Rayern `activation` block) -------- */}
+      <Card>
+        <CardHeader
+          title="Activation (authoritative definition)"
+          subtitle={`Accounts registered at least ${activation?.window.activationWindowDays ?? 14} days ago whose first meaningful product action landed within ${activation?.window.activationWindowDays ?? 14} days of registration`}
+          actions={activation ? <Badge tone="green">Rayern reported</Badge> : <Badge tone="neutral">Awaiting sync</Badge>}
+        />
+        <CardBody className="space-y-4">
+          {instQ.loading ? (
+            <LoadingBlock rows={4} />
+          ) : activation === null ? (
+            <UnavailablePanel
+              title="Activation"
+              reason={
+                instQ.error
+                  ? `Instrumentation could not be loaded: ${instQ.error}`
+                  : instQ.data?.analyticsUnavailable?.includes('activation')
+                    ? 'Rayern reported this block as unavailable — its activation aggregation failed upstream for this snapshot.'
+                    : rayernReasonText('not_reported')
+              }
+              required="Rayern’s `activation` analytics block."
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <KpiCard
+                  label="Activation rate"
+                  value={activation.activationRatePct === null ? '—' : `${activation.activationRatePct.toFixed(1)}%`}
+                  sub={`${formatNumber(activation.activatedUsers)} activated of ${formatNumber(activation.eligibleRegistrations)} eligible`}
+                  tone="green"
+                />
+                <KpiCard
+                  label="Eligible registrations"
+                  value={formatNumber(activation.eligibleRegistrations)}
+                  sub="Registered at least 14 days ago"
+                />
+                <KpiCard
+                  label="Immature registrations"
+                  value={formatNumber(activation.immatureRegistrations)}
+                  sub="Excluded from the denominator — not failures"
+                />
+                <KpiCard
+                  label="No qualifying action"
+                  value={formatNumber(activation.noQualifyingAction)}
+                  sub="Eligible but never took a meaningful action"
+                  tone={activation.noQualifyingAction > 0 ? 'amber' : 'default'}
+                />
+              </div>
+
+              <p className="text-xs text-ink-600">
+                Time to activation — median{' '}
+                <span className="font-semibold text-ink-900">
+                  {activation.timeToActivationDays.median === null ? '—' : `${activation.timeToActivationDays.median.toFixed(1)} days`}
+                </span>{' '}
+                · average{' '}
+                {activation.timeToActivationDays.average === null ? '—' : `${activation.timeToActivationDays.average.toFixed(1)} days`} · p90{' '}
+                {activation.timeToActivationDays.p90 === null ? '—' : `${activation.timeToActivationDays.p90.toFixed(1)} days`} ·{' '}
+                {formatNumber(activation.timeToActivationDays.samples)} sample(s).
+              </p>
+
+              {activation.byCohort.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-ink-200 bg-ivory-50 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+                        <th scope="col" className="px-3 py-2.5">Registration week</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Eligible</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Activated</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Rate</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activation.byCohort.map((cohort) => (
+                        <tr key={cohort.weekStart} className="border-b border-ink-100 last:border-0">
+                          <td className="px-3 py-2.5 font-medium text-ink-800">{formatDate(cohort.weekStart)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatCount(cohort.eligible)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatCount(cohort.activated)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-800">
+                            {cohort.activationRatePct === null ? '—' : `${cohort.activationRatePct.toFixed(1)}%`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              <MetricNote>
+                Activation means creating a client, project, task, lead, meeting, document or deliverable (or a recorded
+                `user.first_*` event) within 14 days of registration. Logins, registration, onboarding completion and subscription
+                events do not count, and repeat activity on the same day cannot double count. Registrations younger than the window
+                are reported separately as immature — they are excluded from the denominator, never counted as failed activations.
+                Cohort window {activation.window.cohortDays} days · definitions {activation.definitionsVersion}.
+              </MetricNote>
+            </>
+          )}
         </CardBody>
       </Card>
 

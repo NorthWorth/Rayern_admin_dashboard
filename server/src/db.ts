@@ -269,8 +269,8 @@ export async function initDb(): Promise<void> {
       kind             TEXT NOT NULL,
       status           TEXT NOT NULL DEFAULT 'healthy' CHECK (status IN ('healthy','degraded','failing')),
       uptime_pct_30d   NUMERIC,
-      latency_p50      NUMERIC NOT NULL DEFAULT 0,
-      latency_p95      NUMERIC NOT NULL DEFAULT 0,
+      latency_p50      NUMERIC,
+      latency_p95      NUMERIC,
       last_incident_at TIMESTAMPTZ,
       PRIMARY KEY (service, kind)
     )`)
@@ -376,6 +376,12 @@ export async function initDb(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_rayern_sync_diagnostics_time ON rayern_sync_diagnostics (occurred_at DESC)`)
   await query(`ALTER TABLE service_health ALTER COLUMN uptime_pct_30d DROP NOT NULL`)
   await query(`ALTER TABLE service_health ALTER COLUMN uptime_pct_30d DROP DEFAULT`)
+  // Rayern emits null latency when telemetry has no samples; a NOT NULL column
+  // rejected the whole snapshot, so an unavailable measurement is stored as null.
+  await query(`ALTER TABLE service_health ALTER COLUMN latency_p50 DROP NOT NULL`)
+  await query(`ALTER TABLE service_health ALTER COLUMN latency_p50 DROP DEFAULT`)
+  await query(`ALTER TABLE service_health ALTER COLUMN latency_p95 DROP NOT NULL`)
+  await query(`ALTER TABLE service_health ALTER COLUMN latency_p95 DROP DEFAULT`)
   await query(`ALTER TABLE rayern_sync_diagnostics ADD COLUMN IF NOT EXISTS final_url TEXT`)
   await query(`ALTER TABLE rayern_sync_diagnostics ADD COLUMN IF NOT EXISTS request_started_at TIMESTAMPTZ`)
   await query(`ALTER TABLE rayern_sync_diagnostics ADD COLUMN IF NOT EXISTS reached_application BOOLEAN`)

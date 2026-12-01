@@ -1,5 +1,6 @@
 import { apiRequest, buildQuery, USE_DEMO_DATA } from '../lib/api'
 import type {
+  AnalyticsBlocks,
   InstrumentationResponse,
   RayernLogsResponse,
   SyncDiagnosticsResponse,
@@ -12,7 +13,8 @@ import type {
  * Everything here goes through the dashboard backend — the browser never talks
  * to Rayern and never sees the monitoring token:
  *
- *   GET /rayern/blocks               the 8 metric blocks persisted by the pull-sync
+ *   GET /rayern/blocks               the 8 metric blocks persisted by the pull-sync,
+ *                                    plus the 8 extended analytics blocks and analyticsMeta
  *   GET /rayern/logs                 server→server /internal/logs
  *   GET /rayern/synthetic-monitoring server→server /internal/synthetic-monitoring
  *   GET /rayern/sync-diagnostics     this backend's failed outbound Rayern calls
@@ -24,6 +26,17 @@ import type {
 
 function delay<T>(value: T, ms = 240): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms))
+}
+
+const NO_ANALYTICS: AnalyticsBlocks = {
+  activation: null,
+  userActivity: null,
+  retention: null,
+  timeToFirstActivity: null,
+  workspaceAdoption: null,
+  cohortAdoption: null,
+  workspaceHealth: null,
+  subscriptionReconciliation: null,
 }
 
 const NO_BLOCKS: InstrumentationResponse = {
@@ -39,6 +52,13 @@ const NO_BLOCKS: InstrumentationResponse = {
   },
   syncedAt: null,
   received: [],
+  analytics: NO_ANALYTICS,
+  analyticsMeta: null,
+  analyticsReceived: [],
+  analyticsUnavailable: [],
+  analyticsSyncedAt: null,
+  definitionsVersion: null,
+  analyticsGeneratedAt: null,
 }
 
 const DEMO_LOGS: RayernLogsResponse = {

@@ -7,6 +7,7 @@ import { useQuery } from '../hooks/useQuery'
 import { usePageRefresh } from '../hooks/usePageRefresh'
 import { revenueService, type RevenueState } from '../services/revenue'
 import { systemService } from '../services/system'
+import { rayernService } from '../services/rayern'
 import type { SystemOverview } from '../lib/types'
 import { formatCurrencyMajor, formatDate, formatDateTime, formatNumber, titleCase } from '../lib/utils'
 
@@ -27,10 +28,14 @@ export function RevenuePage() {
       .then(() => systemService.overview())
       .catch(() => null),
   )
-  // Navbar refresh re-runs exactly these two queries.
-  usePageRefresh([query, syncQ])
+  // Subscription/payment reconciliation detail (Rayern `subscriptionReconciliation`).
+  const analyticsQ = useQuery(() => rayernService.blocks())
+  // Navbar refresh re-runs exactly these queries.
+  usePageRefresh([query, syncQ, analyticsQ])
 
   const state: RevenueState = query.data ?? { kind: 'loading' }
+  const reconciliation = analyticsQ.data?.analytics?.subscriptionReconciliation ?? null
+  const reconciliationUnavailable = analyticsQ.data?.analyticsUnavailable?.includes('subscriptionReconciliation') ?? false
 
   const renderBody = (): ReactNode => {
     switch (state.kind) {
@@ -229,5 +234,131 @@ export function RevenuePage() {
     }
   }
 
-  return <div className="mx-auto max-w-7xl space-y-6 p-6">{renderBody()}</div>
+  return (
+    <div className="mx-auto max-w-7xl space-y-6 p-6">
+      {renderBody()}
+
+      <Card>
+        <CardHeader
+          title="Subscription reconciliation"
+          subtitle="Agreement between Subscription, Payment and the Workspace plan mirror — aggregate counts only"
+          actions={
+            reconciliation ? <Badge tone="green">Rayern reported</Badge> : <Badge tone="neutral">Awaiting sync</Badge>
+          }
+        />
+        <CardBody className="space-y-4">
+          {analyticsQ.loading ? (
+            <LoadingBlock rows={4} />
+          ) : reconciliation === null ? (
+            <p className="text-sm text-ink-500">
+              {analyticsQ.error
+                ? `Reconciliation could not be loaded: ${analyticsQ.error}`
+                : reconciliationUnavailable
+                  ? 'Rayern reported this block as unavailable — its billing aggregation failed upstream for this snapshot.'
+                  : 'No subscription reconciliation has been synchronized yet. Nothing is estimated here; the section fills in with the next Rayern snapshot.'}
+            </p>
+          ) : (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <KpiCard
+                  label="Active subscriptions"
+                  value={formatNumber(reconciliation.subscriptions.activeSubscriptions)}
+                  sub={`${formatNumber(reconciliation.subscriptions.totalSubscriptions)} total · ${formatNumber(
+                    reconciliation.subscriptions.pastDueSubscriptions,
+                  )} past due · ${formatNumber(reconciliation.subscriptions.cancelledSubscriptions)} cancelled`}
+                />
+                <KpiCard
+                  label="Unpaid subscriptions"
+                  value={formatNumber(reconciliation.subscriptions.unpaidSubscriptions)}
+                  sub="No successful payment for the workspace"
+                  tone={reconciliation.subscriptions.unpaidSubscriptions > 0 ? 'amber' : 'default'}
+                />
+                <KpiCard
+                  label="Unfulfilled successful payments"
+                  value={formatNumber(reconciliation.payments.unfulfilledSuccess)}
+                  sub="Provider-confirmed, not yet applied locally"
+                  tone={reconciliation.payments.unfulfilledSuccess > 0 ? 'amber' : 'default'}
+                />
+                <KpiCard
+                  label="Mirror mismatches"
+                  value={formatNumber(reconciliation.mismatches.workspaceMirrorMismatch)}
+                  sub="Workspace plan/status disagrees with Subscription"
+                  tone={reconciliation.mismatches.workspaceMirrorMismatch > 0 ? 'amber' : 'default'}
+                />
+              </div>
+
+              {reconciliation.payments.byCurrency.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-ink-200 bg-ivory-50 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+                        <th scope="col" className="px-3 py-2.5">Currency</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Payments</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Success</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Failed</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Pending</th>
+                        <th scope="col" className="px-3 py-2.5 text-right">Successful (minor units)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reconciliation.payments.byCurrency.map((c) => (
+                        <tr key={c.currency} className="border-b border-ink-100 last:border-0">
+                          <td className="px-3 py-2.5 font-medium text-ink-800">{c.currency}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatNumber(c.total)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatNumber(c.success)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatNumber(c.failed)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatNumber(c.pending)}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">
+                            {formatNumber(c.successAmountMinor)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              <dl className="grid gap-3 rounded-lg border border-ink-200 bg-ink-50/60 p-4 text-sm sm:grid-cols-3">
+                <div className="space-y-1">
+                  <dt className="text-xs text-ink-500">Last payment verified</dt>
+                  <dd className="text-ink-900">
+                    {reconciliation.lastPaymentVerifiedAt ? formatDateTime(reconciliation.lastPaymentVerifiedAt) : 'Never recorded'}
+                  </dd>
+                </div>
+                <div className="space-y-1">
+                  <dt className="text-xs text-ink-500">Last payment fulfilled</dt>
+                  <dd className="text-ink-900">
+                    {reconciliation.lastFulfillmentAt ? formatDateTime(reconciliation.lastFulfillmentAt) : 'Never recorded'}
+                  </dd>
+                </div>
+                <div className="space-y-1">
+                  <dt className="text-xs text-ink-500">Last reconciliation run</dt>
+                  <dd className="text-ink-900">
+                    {reconciliation.lastReconciliationAt ? (
+                      formatDateTime(reconciliation.lastReconciliationAt)
+                    ) : (
+                      <>
+                        Not recorded
+                        <span className="mt-1 block text-xs text-ink-500">
+                          {reconciliation.lastReconciliationReason ??
+                            'Rayern does not persist reconciliation-run history, so no run timestamp exists.'}
+                        </span>
+                      </>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+
+              <p className="text-xs text-ink-500">
+                Currencies: {reconciliation.currencies.join(', ') || 'none reported'} · amounts are integer minor units and are
+                never summed across currencies · {formatNumber(reconciliation.payments.failedPayments)} failed and{' '}
+                {formatNumber(reconciliation.payments.stalePending)} stale pending payment(s) · definitions{' '}
+                {reconciliation.definitionsVersion}.
+              </p>
+            </>
+          )}
+        </CardBody>
+      </Card>
+    </div>
+  )
 }

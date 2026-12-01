@@ -11,6 +11,7 @@ import {
   markPushSyncSuccess,
   type SyncPayloadData,
 } from './rayernSync'
+import { extractAnalytics, storeAnalytics } from './analytics'
 
 export interface IngestionStatus {
   enabled: boolean
@@ -213,6 +214,17 @@ export async function ingestRayernSnapshot(raw: unknown): Promise<IngestionResul
       console.log(`[rayern-ingestion] instrumentation block(s) dropped: ${rejected.join(',')}`)
     }
 
+    // Extended analytics blocks: validated individually, persisted inside the
+    // same transaction as the core sections. A block that fails validation is
+    // reported and skipped; it never fails the snapshot and never blanks the
+    // previously stored value for that block.
+    const analytics = extractAnalytics(unwrapped.value)
+    if (analytics.rejected.length > 0) {
+      console.log(
+        `[rayern-ingestion] analytics block(s) dropped (invalid shape): ${analytics.rejected.map((r) => `${r.key}(${r.reason})`).join(', ')}`,
+      )
+    }
+
     // One transaction: sections, instrumentation blocks, the snapshot record and
     // the success bookkeeping all commit together, or none of them do. A
     // half-written update can never be presented as one consistent snapshot.
@@ -220,6 +232,9 @@ export async function ingestRayernSnapshot(raw: unknown): Promise<IngestionResul
       const written = await storePayload(data as unknown as SyncPayloadData, tx)
       if (present.length > 0) {
         written.push(...(await storeInstrumentation(blocks, tx)))
+      }
+      if (analytics.present.length > 0) {
+        written.push(...(await storeAnalytics(analytics, tx)))
       }
       await recordSnapshot(snapshotId, unwrapped.value, 'success', undefined, data.generatedAt, tx)
       await markIngestionSuccess(snapshotId, tx)

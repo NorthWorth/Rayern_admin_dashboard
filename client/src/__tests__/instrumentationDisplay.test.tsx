@@ -60,6 +60,22 @@ const NO_BLOCKS: InstrumentationResponse = {
   },
   syncedAt: '2026-10-28T06:00:00.000Z',
   received: [],
+  analytics: {
+    activation: null,
+    userActivity: null,
+    retention: null,
+    timeToFirstActivity: null,
+    workspaceAdoption: null,
+    cohortAdoption: null,
+    workspaceHealth: null,
+    subscriptionReconciliation: null,
+  },
+  analyticsMeta: null,
+  analyticsReceived: [],
+  analyticsUnavailable: [],
+  analyticsSyncedAt: null,
+  definitionsVersion: null,
+  analyticsGeneratedAt: null,
 }
 
 const SYSTEM_OVERVIEW = {

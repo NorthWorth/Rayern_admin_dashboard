@@ -109,6 +109,10 @@ export function OverviewPage() {
       : null
   const funnel = instQ.data?.blocks.funnel ?? null
   const engagement = instQ.data?.blocks.engagement ?? null
+  const activation = instQ.data?.analytics?.activation ?? null
+  const dayN = instQ.data?.analytics?.retention ?? null
+  const workspaceHealth = instQ.data?.analytics?.workspaceHealth ?? null
+  const reconciliation = instQ.data?.analytics?.subscriptionReconciliation ?? null
 
   const alerts: Array<{ tone: 'amber' | 'red'; text: string; to: string }> = []
   if (sync?.stale) {
@@ -215,19 +219,23 @@ export function OverviewPage() {
         </KpiCard>
 
         <KpiCard
-          label="Activated users"
-          value={funnel?.activated30d != null ? formatNumber(funnel.activated30d) : '—'}
-          sub="Last 30 days"
+          label="Activation rate"
+          value={activation?.activationRatePct != null ? `${activation.activationRatePct.toFixed(1)}%` : '—'}
+          sub={
+            activation
+              ? `${formatNumber(activation.activatedUsers)} of ${formatNumber(activation.eligibleRegistrations)} eligible registrations`
+              : 'First meaningful action within 14 days'
+          }
           note={
-            funnel?.activated30d == null
-              ? instQ.loading
+            activation
+              ? `${formatNumber(activation.immatureRegistrations)} immature registrations excluded (registered < 14 days)`
+              : instQ.loading
                 ? 'Loading…'
-                : 'Not reported yet — Rayern has no activation count in its last synchronized payload.'
-              : 'Rayern activation: onboarding completed (provisional definition)'
+                : 'Not reported yet — Rayern has not synchronized its activation block.'
           }
         >
           <Link to="/funnels" className="mt-2 inline-block text-xs font-medium text-champagne-700 hover:text-champagne-800">
-            Funnel detail →
+            Activation detail →
           </Link>
         </KpiCard>
 
@@ -329,6 +337,39 @@ export function OverviewPage() {
               : 'Visitor, onboarding, activation and retention stages are shown as unavailable on the funnel page until Rayern reports its funnel block.'}
           </MetricNote>
         </SummarySection>
+
+        <SummarySection
+          title="Retention (day-N)"
+          subtitle="Meaningful activity exactly N days after registration"
+          to="/retention"
+          linkLabel="Retention"
+        >
+          {dayN && dayN.available ? (
+            <dl className="space-y-2 text-sm">
+              {(['d1', 'd7', 'd30'] as const).map((key) => {
+                const row = dayN.summary[key]
+                return (
+                  <div key={key} className="flex items-center justify-between gap-3">
+                    <dt className="text-ink-600">
+                      {key.toUpperCase()} retention
+                      {row.insufficientObservation ? (
+                        <span className="ml-1 text-[11px] text-ink-400">immature</span>
+                      ) : null}
+                    </dt>
+                    <dd className="font-medium tabular-nums text-ink-900">
+                      {row.retentionPct === null ? '—' : `${row.retentionPct.toFixed(1)}%`}
+                    </dd>
+                  </div>
+                )
+              })}
+            </dl>
+          ) : (
+            <p className="py-4 text-center text-xs text-ink-500">
+              No day-N retention block has been synchronized yet — immature cohorts are never shown as 0%.
+            </p>
+          )}
+          <MetricNote>Day-N retention counts activity exactly N days after registration, not next-week return.</MetricNote>
+        </SummarySection>
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
@@ -362,6 +403,22 @@ export function OverviewPage() {
               <p className="text-xs text-ink-500">Billing data loading…</p>
             )}
           </div>
+          {reconciliation ? (
+            <dl className="mt-2 space-y-2 border-t border-ink-100 pt-2 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-ink-600">Unpaid subscriptions</dt>
+                <dd className="font-medium tabular-nums text-ink-900">
+                  {formatNumber(reconciliation.subscriptions.unpaidSubscriptions)}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-ink-600">Workspace mirror mismatches</dt>
+                <dd className="font-medium tabular-nums text-ink-900">
+                  {formatNumber(reconciliation.mismatches.workspaceMirrorMismatch)}
+                </dd>
+              </div>
+            </dl>
+          ) : null}
         </SummarySection>
 
         <SummarySection title="Workspaces & adoption" subtitle="Registrations and module usage" to="/adoption" linkLabel="Adoption">
@@ -382,8 +439,35 @@ export function OverviewPage() {
                 {wsQ.data ? String(wsQ.data.avgMembersPerWorkspace) : '—'}
               </dd>
             </div>
+            {workspaceHealth ? (
+              <>
+                <div className="flex items-center justify-between gap-3 border-t border-ink-100 pt-2">
+                  <dt className="text-ink-600">Active workspaces</dt>
+                  <dd className="font-medium tabular-nums text-ink-900">
+                    {formatNumber(workspaceHealth.activeWorkspaces)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-ink-600">Inactive workspaces</dt>
+                  <dd className="font-medium tabular-nums text-ink-900">
+                    {formatNumber(workspaceHealth.inactiveWorkspaces)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-ink-600">No activity yet / unknown</dt>
+                  <dd className="font-medium tabular-nums text-ink-900">
+                    {formatNumber(workspaceHealth.newWorkspacesNoActivity)} /{' '}
+                    {formatNumber(workspaceHealth.unknownNoActivityHistory)}
+                  </dd>
+                </div>
+              </>
+            ) : null}
           </dl>
-          <MetricNote>Per-module usage (clients, leads, projects…) is not instrumented — see the adoption page.</MetricNote>
+          <MetricNote>
+            {workspaceHealth
+              ? `Activity-based health: inactive = no owner activity for ${workspaceHealth.window.inactivityDays}+ days. New and unknown workspaces are never counted as inactive — see the adoption page.`
+              : 'Per-module usage (clients, leads, projects…) is not instrumented — see the adoption page.'}
+          </MetricNote>
         </SummarySection>
 
         <SummarySection title="Email & consent" subtitle="Consent-gated messaging health" to="/emails" linkLabel="Email">

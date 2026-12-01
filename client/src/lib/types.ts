@@ -153,8 +153,9 @@ export interface ServiceHealth {
   kind: 'api' | 'database' | 'cache' | 'queue' | 'email' | 'storage'
   status: HealthStatus
   uptimePct30d: number | null
-  latencyMsP50: number
-  latencyMsP95: number
+  /** null = Rayern reported no telemetry samples (not a 0ms measurement). */
+  latencyMsP50: number | null
+  latencyMsP95: number | null
   lastIncidentAt: string | null
 }
 
@@ -679,11 +680,270 @@ export interface InstrumentationBlocks {
   engagement: EngagementBlock | null
 }
 
+/* ===========================================================================
+ * Rayern extended analytics (definitions version 2026-11-20.v1)
+ *
+ * Mirrors the dashboard backend's validated storage/DTOs
+ * (server/src/analytics.ts). Values are rendered exactly as Rayern reported
+ * them: `null` is "not available / immature", never zero, and the dashboard
+ * never recalculates any of these figures.
+ * =========================================================================== */
+
+export interface ActivationCohortRow {
+  weekStart: string
+  eligible: number
+  activated: number
+  activationRatePct: number | null
+}
+
+export interface ActivationBlock {
+  definitionsVersion: string
+  generatedAt: string
+  window: { activationWindowDays: number; cohortDays: number }
+  eligibleRegistrations: number
+  activatedUsers: number
+  activationRatePct: number | null
+  immatureRegistrations: number
+  noQualifyingAction: number
+  timeToActivationDays: { median: number | null; average: number | null; p90: number | null; samples: number }
+  byCohort: ActivationCohortRow[]
+  definitions?: Record<string, unknown>
+}
+
+export interface ActivityDayRow {
+  date: string
+  newUsers: number
+  returningUsers: number
+  activeUsers: number
+}
+
+export interface ActivityWeekRow {
+  weekStart: string
+  newUsers: number
+  returningUsers: number
+  activeUsers: number
+}
+
+export interface UserActivityBlock {
+  definitionsVersion: string
+  generatedAt: string
+  available: boolean
+  reason: string | null
+  window: { dailyDays: number; weeklyWeeks: number }
+  daily: ActivityDayRow[]
+  weekly: ActivityWeekRow[]
+  totals: { newUsers: number | null; returningUsers: number | null; activeUsers: number | null }
+  definitions?: Record<string, unknown>
+}
+
+export interface RetentionSummaryRow {
+  cohortMembersConsidered: number
+  retainedUsers: number | null
+  retentionPct: number | null
+  insufficientObservation: boolean
+}
+
+export interface RetentionCohortRow {
+  weekStart: string
+  cohortSize: number
+  /** Per retention day (d1/d7/d30): false until that window has elapsed. */
+  observationComplete: Record<string, boolean>
+  retained: Record<string, number | null>
+  retentionPct: Record<string, number | null>
+}
+
+export interface RetentionBlock {
+  definitionsVersion: string
+  generatedAt: string
+  available: boolean
+  reason: string | null
+  window: { cohortDays: number; retentionDays: number[] }
+  summary: { d1: RetentionSummaryRow; d7: RetentionSummaryRow; d30: RetentionSummaryRow }
+  cohorts: RetentionCohortRow[]
+  definitions?: Record<string, unknown>
+}
+
+export interface TimeToFirstActivityCohortRow {
+  weekStart: string
+  eligible: number
+  /** null while the cohort's observation window has not elapsed. */
+  withAction: number | null
+  medianDays: number | null
+  observationComplete: boolean
+  observationCompleteAt?: string
+}
+
+export interface TimeToFirstActivityBlock {
+  definitionsVersion: string
+  generatedAt: string
+  window: { cohortDays: number; observationDays?: number }
+  eligibleUsers: number
+  usersWithQualifyingAction: number
+  usersWithoutQualifyingAction: number
+  pendingObservationUsers: number
+  medianDays: number | null
+  averageDays: number | null
+  p90Days: number | null
+  samples: number
+  byCohort: TimeToFirstActivityCohortRow[]
+  definitions?: Record<string, unknown>
+}
+
+export interface WorkspaceAdoptionBlock {
+  definitionsVersion: string
+  generatedAt: string
+  window: { activityDays: number; trendWeeks: number }
+  /** Activity is owner-derived; multi-workspace owners are ambiguous. */
+  attribution: string
+  ambiguousOwnerWorkspaces: number
+  totals: {
+    eligibleWorkspaces: number
+    withMeaningfulActivity: number
+    withActiveProjects: number
+    withOpenTasks: number
+    withActiveClients: number
+    withDeliverableActivity: number
+    withReviewActivity: number
+  }
+  adoptionRatePct: number | null
+  weekly: Array<{ weekStart: string; adoptingWorkspaces: number }>
+  entityContext?: Record<string, { total: number; owners: number }>
+  definitions?: Record<string, unknown>
+}
+
+export interface CohortAdoptionRow {
+  weekStart: string
+  cohortSize: number
+  observationComplete: boolean
+  usersWithFirstAction: number | null
+  usersActivatedWithin14d: number | null
+  adoptionRatePct: number | null
+  medianDaysToFirstAction: number | null
+  usersActiveAfterRegistration: number | null
+}
+
+export interface CohortAdoptionBlock {
+  definitionsVersion: string
+  generatedAt: string
+  window: { cohortDays: number; milestoneDays: number }
+  matureCohorts: number
+  immatureCohorts: number
+  overallAdoptionRatePct: number | null
+  cohorts: CohortAdoptionRow[]
+  definitions?: Record<string, unknown>
+}
+
+/** Exact duration buckets Rayern emits — an exhaustive partition. */
+export interface WorkspaceHealthBuckets {
+  active_0_7d: number
+  active_8_30d: number
+  inactive_31_60d: number
+  inactive_61_90d: number
+  inactive_over_90d: number
+}
+
+export interface WorkspaceHealthBlock {
+  definitionsVersion: string
+  generatedAt: string
+  window: { inactivityDays: number }
+  totalEligibleWorkspaces: number
+  activeWorkspaces: number
+  inactiveWorkspaces: number
+  newWorkspacesNoActivity: number
+  unknownNoActivityHistory: number
+  inactivityRatePct: number | null
+  byDuration: WorkspaceHealthBuckets
+  monthlyTrend: Array<{ monthEnd: string; active: number; inactive: number }>
+  definitions?: Record<string, unknown>
+}
+
+export interface ReconciliationCurrencyTotals {
+  currency: string
+  total: number
+  success: number
+  failed: number
+  pending: number
+  successAmountMinor: number
+}
+
+export interface SubscriptionReconciliationBlock {
+  definitionsVersion: string
+  generatedAt: string
+  subscriptions: {
+    totalSubscriptions: number
+    activeSubscriptions: number
+    nonRenewingSubscriptions: number
+    pastDueSubscriptions: number
+    cancelledSubscriptions: number
+    expiredSubscriptions: number
+    unpaidSubscriptions: number
+    statusDistribution: Record<string, number>
+  }
+  payments: {
+    totalPayments: number
+    reconciledSuccess: number
+    unfulfilledSuccess: number
+    failedPayments: number
+    stalePending: number
+    byCurrency: ReconciliationCurrencyTotals[]
+  }
+  mismatches: {
+    subscriptionWithoutSuccessfulPayment: number
+    workspaceMirrorMismatch: number
+    successPaymentNotFulfilled: number
+  }
+  lastPaymentVerifiedAt: string | null
+  lastFulfillmentAt: string | null
+  /** Always null today: Rayern persists no reconciliation-run history. */
+  lastReconciliationAt: string | null
+  lastReconciliationReason?: string
+  currency: string | null
+  currencies: string[]
+  definitions?: Record<string, unknown>
+}
+
+export interface AnalyticsMetaBlock {
+  definitionsVersion: string | null
+  generatedAt: string | null
+  windows?: Record<string, number>
+  activityIndexStart?: string
+  cohortStart?: string
+  dataCoverage?: {
+    entityCreationHistory: string
+    eventStreamHistory: string
+    instrumentationStartedAt: string | null
+  }
+  workspaceAttribution?: string
+  duplicateProtection?: string
+  [key: string]: unknown
+}
+
+export interface AnalyticsBlocks {
+  activation: ActivationBlock | null
+  userActivity: UserActivityBlock | null
+  retention: RetentionBlock | null
+  timeToFirstActivity: TimeToFirstActivityBlock | null
+  workspaceAdoption: WorkspaceAdoptionBlock | null
+  cohortAdoption: CohortAdoptionBlock | null
+  workspaceHealth: WorkspaceHealthBlock | null
+  subscriptionReconciliation: SubscriptionReconciliationBlock | null
+}
+
 export interface InstrumentationResponse {
   blocks: InstrumentationBlocks
   syncedAt: string | null
   /** Keys Rayern actually sent. Absent = never received (not "empty"). */
   received: string[]
+  /** Extended analytics stored from the same snapshots. */
+  analytics: AnalyticsBlocks
+  analyticsMeta: AnalyticsMetaBlock | null
+  /** Blocks with a stored value. */
+  analyticsReceived: string[]
+  /** Blocks stored as an explicit upstream null (aggregation guard fired). */
+  analyticsUnavailable: string[]
+  analyticsSyncedAt: string | null
+  definitionsVersion: string | null
+  analyticsGeneratedAt: string | null
 }
 
 /** One server log line. Sanitized upstream and allow-listed by the proxy. */

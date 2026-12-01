@@ -168,8 +168,8 @@ export function SystemPage() {
                     <td className="px-3 py-2.5 text-ink-600">{titleCase(s.kind)}</td>
                     <td className="px-3 py-2.5"><StatusBadge tone={tone(s.status)}>{titleCase(s.status)}</StatusBadge></td>
                     <td className="px-3 py-2.5 text-right text-ink-700">{formatPct(s.uptimePct30d, 2)}</td>
-                    <td className="px-3 py-2.5 text-right text-ink-700">{s.latencyMsP50}ms</td>
-                    <td className="px-3 py-2.5 text-right text-ink-700">{s.latencyMsP95}ms</td>
+                    <td className="px-3 py-2.5 text-right text-ink-700">{s.latencyMsP50 === null ? <span className="text-ink-400">—</span> : `${s.latencyMsP50}ms`}</td>
+                    <td className="px-3 py-2.5 text-right text-ink-700">{s.latencyMsP95 === null ? <span className="text-ink-400">—</span> : `${s.latencyMsP95}ms`}</td>
                     <td className="px-3 py-2.5 text-ink-600">{s.lastIncidentAt ? timeAgo(s.lastIncidentAt) : <span className="text-ink-400">None on record</span>}</td>
                   </tr>
                 ))}
