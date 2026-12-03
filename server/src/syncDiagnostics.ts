@@ -153,6 +153,21 @@ export function sanitizeDiagnosticText(input: string, limit = MESSAGE_LIMIT): st
 }
 
 /**
+ * Sanitizes a persistence/pipeline error into a short, safe failure reason.
+ *
+ * Per-source failure reasons are stored and rendered in the UI, so they must
+ * never carry a token, an authorization header, a connection string or user
+ * data. Only the error message is kept (stack traces are not persisted), with
+ * credentials redacted and the length bounded.
+ */
+export function sanitizeSourceError(err: unknown, limit = 300): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : 'Unknown error'
+  const withoutDsn = raw.replace(/\bpostgres(?:ql)?:\/\/\S+/gi, '[redacted-dsn]')
+  const sanitized = sanitizeDiagnosticText(withoutDsn, limit)
+  return sanitized === '' ? 'Unknown error' : sanitized
+}
+
+/**
  * Keeps only the headers that help explain an upstream failure. `Retry-After`
  * is what tells the UI when another attempt is reasonable; `Server` and `X-*`
  * identify the edge/proxy that answered. Anything credential-shaped is dropped

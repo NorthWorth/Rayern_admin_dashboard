@@ -3,6 +3,7 @@ import type {
   AnalyticsBlocks,
   InstrumentationResponse,
   RayernLogsResponse,
+  RayernSourcesResponse,
   SyncDiagnosticsResponse,
   SyntheticResponse,
 } from '../lib/types'
@@ -101,6 +102,28 @@ export interface LogQuery {
   since?: string
 }
 
+const DEMO_SOURCES: RayernSourcesResponse = {
+  // Demo mode has received nothing: every source is honestly "never received"
+  // rather than a fabricated healthy or failing state.
+  sources: ['accounts', 'workspaces', 'billing', 'services', 'instrumentation', 'analytics'].map((source) => ({
+    source,
+    status: 'never_received' as const,
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    lastFailureAt: null,
+    lastError: null,
+    consecutiveFailures: 0,
+    recordsWritten: 0,
+    lastSnapshotId: null,
+  })),
+  receipt: { snapshotId: null, status: null, generatedAt: null, receivedAt: null, error: null, sources: null },
+  meta: {
+    freshnessWindowMs: 18_000_000,
+    transport: 'none',
+    note: 'Demo mode — no dashboard backend is connected, so no snapshot has been received.',
+  },
+}
+
 const DEMO_DIAGNOSTICS: SyncDiagnosticsResponse = {
   diagnostics: [],
   meta: {
@@ -140,5 +163,23 @@ export const rayernService = {
   syncDiagnostics(limit = 50): Promise<SyncDiagnosticsResponse> {
     if (USE_DEMO_DATA) return delay(DEMO_DIAGNOSTICS)
     return apiRequest<SyncDiagnosticsResponse>(`/rayern/sync-diagnostics${buildQuery({ limit })}`)
+  },
+
+  /**
+   * Independent status of every snapshot data source (attempt/success/failure,
+   * sanitized reason) plus the latest receipt. Nothing here is inferred from a
+   * different source's outcome.
+   */
+  sources(): Promise<RayernSourcesResponse> {
+    if (USE_DEMO_DATA) return delay(DEMO_SOURCES)
+    return apiRequest<RayernSourcesResponse>('/rayern/sources')
+  },
+
+  /** Retries exactly one source from the latest stored snapshot. */
+  retrySource(source: string): Promise<{ ok: boolean; records: number; error: string | null; board: RayernSourcesResponse }> {
+    if (USE_DEMO_DATA) {
+      return delay({ ok: false, records: 0, error: 'Demo mode — no backend is connected.', board: DEMO_SOURCES })
+    }
+    return apiRequest(`/rayern/sources/${encodeURIComponent(source)}/retry`, { method: 'POST' })
   },
 }

@@ -19,7 +19,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { pool, isDbReady, query, USING_EMBEDDED_DB } from '../db'
 import { config } from '../config'
-import { getSyncStatus } from '../rayernSync'
+import { computeSyncHealth, getSyncStatus } from '../rayernSync'
 import {
   computeApiHealth,
   computeDbHealth,
@@ -147,7 +147,8 @@ router.get('/overview', async (_req, res, next) => {
       service: string
       kind: string
       status: string
-      uptime_pct_30d: string
+      /** NULL is a real state: uptime has not been measured for this service. */
+      uptime_pct_30d: string | null
       latency_p50: string | null
       latency_p95: string | null
       last_incident_at: Date | null
@@ -160,15 +161,18 @@ router.get('/overview', async (_req, res, next) => {
     const dbHealth = computeDbHealth()
 
     // Sync health as its OWN signal (spec §17): distinct from the Rayern API
-    // service rows above. A 429 means Rayern is reachable but the metrics
-    // pull is rate-limited — the API is not failing.
-    const syncStatus: HealthStatus = !sync.enabled
-      ? 'unknown'
-      : sync.consecutiveFailures >= 3 || (sync.stale && sync.lastSuccessAt !== null)
-        ? 'failing'
-        : sync.consecutiveFailures >= 1 || sync.lastSuccessAt === null
-          ? 'degraded'
-          : 'healthy'
+    // service rows above. It is calculated from the CURRENT transport only, so
+    // a retired pull worker's old attempts and failure count cannot make a
+    // healthy push integration look broken (nor hide a real push failure).
+    const syncStatus: HealthStatus = computeSyncHealth(sync)
+
+    // Explicit statement of what the sync status is (and is not) based on.
+    const syncEvidence =
+      sync.currentTransport === 'push'
+        ? 'Derived from authenticated snapshot receipts and this dashboard’s own persistence outcome. Rayern-side generation and delivery are not independently verified.'
+        : sync.currentTransport === 'pull'
+          ? 'Derived from the outbound pull worker’s own attempts and responses.'
+          : 'No snapshot transport is currently configured, so no execution evidence exists.'
 
     const services: ServiceRowView[] = []
     // Rayern-reported rows: their freshness is the freshness of the sync that
@@ -327,9 +331,15 @@ router.get('/overview', async (_req, res, next) => {
         errorCount: sync.pullEnabled ? rayernService.errorCount : null,
         errorRatePct: sync.pullEnabled ? rayernService.errorRatePct : null,
         p95Ms: sync.pullEnabled ? rayernService.p95Ms : null,
-        lastSuccessAt: sync.lastSuccessAt ?? iso(rayernService.lastSuccessAt),
-        lastFailureAt: sync.lastFailureAt ?? iso(rayernService.lastFailureAt),
-        lastObservedAt: sync.lastAttemptAt ?? iso(rayernService.lastTelemetryAt),
+        // Only the current transport's evidence is shown; a retired pull
+        // worker's telemetry can never be presented as the push transport's
+        // last success/failure/observation.
+        lastSuccessAt:
+          sync.currentTransport === 'pull' ? (sync.lastSuccessAt ?? iso(rayernService.lastSuccessAt)) : sync.lastSuccessAt,
+        lastFailureAt:
+          sync.currentTransport === 'pull' ? (sync.lastFailureAt ?? iso(rayernService.lastFailureAt)) : sync.lastFailureAt,
+        lastObservedAt:
+          sync.currentTransport === 'pull' ? (sync.lastAttemptAt ?? iso(rayernService.lastTelemetryAt)) : sync.lastAttemptAt,
         freshness:
           sync.enabled && !sync.stale && sync.lastSuccessAt !== null
             ? freshnessView(new Date(sync.lastSuccessAt).getTime(), Date.now() - new Date(sync.lastSuccessAt).getTime(), 'fresh')
@@ -351,16 +361,29 @@ router.get('/overview', async (_req, res, next) => {
           },
           { label: 'Expected cadence', value: `${Math.round(sync.expectedIntervalMs / 60_000)}m` },
           { label: 'Stale after', value: `${Math.round(sync.freshnessWindowMs / 60_000)}m without a successful snapshot` },
-          { label: 'Last attempt', value: sync.lastAttemptAt ? new Date(sync.lastAttemptAt).toLocaleString() : '—' },
+          {
+            label: `Last ${sync.currentTransport === 'pull' ? 'pull' : 'receipt'} attempt`,
+            value: sync.lastAttemptAt ? new Date(sync.lastAttemptAt).toLocaleString() : '—',
+          },
           { label: 'Last success via', value: sync.lastSuccessTransport ?? '—' },
-          { label: 'Last HTTP', value: sync.lastHttpStatus !== null ? String(sync.lastHttpStatus) : '—' },
-          { label: 'Consecutive failures', value: String(sync.consecutiveFailures) },
+          { label: 'Consecutive failures (current transport)', value: String(sync.consecutiveFailures) },
+          ...(sync.currentTransport === 'pull' && sync.lastHttpStatus !== null
+            ? [{ label: 'Last HTTP', value: String(sync.lastHttpStatus) }]
+            : []),
           ...(sync.rateLimitedUntil
             ? [{ label: 'Rate limited until', value: new Date(sync.rateLimitedUntil).toLocaleTimeString() }]
             : []),
           { label: 'Data updated', value: sync.dataUpdatedAt ? new Date(sync.dataUpdatedAt).toLocaleString() : 'never' },
+          ...(sync.currentTransport !== 'pull' && sync.pullHistory.lastAttemptAt
+            ? [
+                {
+                  label: 'Legacy pull (retired, historical)',
+                  value: `${sync.pullHistory.lastAttemptAt.slice(0, 10)} · ${sync.pullHistory.consecutiveFailures} failure(s) then`,
+                },
+              ]
+            : []),
         ],
-        historyKey: sync.pullEnabled ? 'rayern-sync' : null,
+        historyKey: sync.currentTransport === 'pull' ? 'rayern-sync' : null,
       },
       {
         id: 'dep:resend',
@@ -493,6 +516,9 @@ router.get('/overview', async (_req, res, next) => {
       sync: {
         enabled: sync.enabled,
         status: syncStatus,
+        /** Which transport the attempt/failure fields below describe. */
+        currentTransport: sync.currentTransport,
+        evidence: syncEvidence,
         lastSuccessAt: sync.lastSuccessAt,
         lastSuccessTransport: sync.lastSuccessTransport,
         lastAttemptAt: sync.lastAttemptAt,
@@ -512,22 +538,45 @@ router.get('/overview', async (_req, res, next) => {
         wakeEnabled: sync.wakeEnabled,
         expectedIntervalMs: sync.expectedIntervalMs,
         freshnessWindowMs: sync.freshnessWindowMs,
+        /** Preserved history, explicitly not part of the current health. */
+        pullHistory: sync.pullHistory,
+        pushHistory: sync.pushHistory,
       },
       metricsSync: {
-        // Spec §17: an explicit, separate signal for the metrics-PULL process
-        // — never conflated with the Rayern API's own health. The reason
-        // names the exact condition (rate-limited / failing / stale / healthy).
+        // Spec §17: an explicit, separate signal for the snapshot transport —
+        // never conflated with the Rayern API's own health. The reason names
+        // the current transport and the exact condition.
         status: syncStatus,
         reason: !sync.enabled
           ? 'No Rayern snapshot transport is configured'
-          : sync.rateLimitedUntil
-            ? `429 rate limited — retry after ${sync.rateLimitedUntil}`
-            : sync.consecutiveFailures > 0
-              ? `${sync.consecutiveFailures} consecutive failure(s) — data age ${sync.dataUpdatedAt ? Math.round((Date.now() - new Date(sync.dataUpdatedAt).getTime()) / 60_000) + 'm' : 'n/a'}`
-              : syncStatus === 'healthy'
-                ? `snapshots arriving on the ${Math.round(sync.expectedIntervalMs / 60_000)}m schedule (${sync.transport})`
-                : 'no successful snapshot yet',
+          : sync.currentTransport === 'push'
+            ? sync.consecutiveFailures > 0
+              ? `${sync.consecutiveFailures} consecutive snapshot receipt/persistence failure(s) — last success ${sync.lastSuccessAt ? new Date(sync.lastSuccessAt).toISOString() : 'never'}`
+              : sync.stale
+                ? `No successful snapshot inside the ${Math.round(sync.freshnessWindowMs / 60_000)}m freshness window`
+                : 'snapshots are being received and persisted on this dashboard'
+            : sync.rateLimitedUntil
+              ? `429 rate limited — retry after ${sync.rateLimitedUntil}`
+              : sync.consecutiveFailures > 0
+                ? `${sync.consecutiveFailures} consecutive pull failure(s) — data age ${sync.dataUpdatedAt ? Math.round((Date.now() - new Date(sync.dataUpdatedAt).getTime()) / 60_000) + 'm' : 'n/a'}`
+                : syncStatus === 'healthy'
+                  ? `pulls succeeding on the ${Math.round(sync.expectedIntervalMs / 60_000)}m schedule`
+                  : 'no successful snapshot yet',
         dataAgeMs: sync.dataUpdatedAt !== null ? Date.now() - new Date(sync.dataUpdatedAt).getTime() : null,
+      },
+      scheduling: {
+        /**
+         * Snapshot triggering is external to this dashboard. The old Render
+         * scheduler is retired and GitHub Actions owns the schedule, but this
+         * backend has no verified connection to that workflow's status.
+         * "Not connected / not measured" is therefore the only honest value.
+         */
+        triggerOwner: config.rayern.wakeupSchedulerEnabled ? 'in-process (recovery mode)' : 'GitHub Actions',
+        connected: false,
+        verified: false,
+        note: config.rayern.wakeupSchedulerEnabled
+          ? 'The in-process wake loop is enabled as a recovery path; the GitHub Actions workflow is not connected to this dashboard for status reporting.'
+          : 'Scheduled triggering is owned by GitHub Actions. Its workflow status is not connected to this dashboard, so it is shown as unmeasured rather than healthy or failing.',
       },
       meta: {
         processUptimeSec: runtime.uptimeSec,
@@ -706,9 +755,26 @@ router.get('/transitions', async (req, res, next) => {
  */
 router.get('/scheduler', async (_req, res, next) => {
   try {
+    // The legacy Render scheduler is retired. Querying its status endpoint
+    // would surface an old HTTP 503 as a current scheduler failure, which is
+    // exactly the misleading signal this endpoint must not produce. It is only
+    // queried when explicitly re-enabled for recovery.
+    if (!config.rayern.schedulerStatusEnabled) {
+      res.json({
+        configured: false,
+        retired: true,
+        reachable: false,
+        reason:
+          'The legacy Render scheduler is retired, so its status endpoint is not queried and an old 503 is never reported as a current failure. Scheduled triggering is owned by GitHub Actions, whose workflow status is not connected to this dashboard — it is therefore not measured here.',
+        checkedAt: new Date().toISOString(),
+        status: null,
+      })
+      return
+    }
     if (!config.rayern.schedulerStatusUrl || !config.rayern.schedulerStatusToken) {
       res.json({
         configured: false,
+        retired: false,
         reachable: false,
         reason:
           'SCHEDULER_STATUS_URL and SCHEDULER_STATUS_TOKEN are not configured — the external scheduler cannot be queried from this deployment.',

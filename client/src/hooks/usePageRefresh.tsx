@@ -32,10 +32,18 @@ import type { QueryError, QueryState } from './useQuery'
 /** The subset of `QueryState` the refresh mechanism needs. */
 export type RefreshableQuery = Pick<QueryState<unknown>, 'refetch' | 'loading' | 'error' | 'errorInfo'>
 
+/** One named refresh source, so a partial failure can name what changed. */
+export interface PageRefreshSource {
+  name: string
+  error: string | null
+}
+
 export interface PageRefreshEntry {
   loading: boolean
   /** How many queries this page registered — the denominator of failure counts. */
   count: number
+  /** Per-source outcome (one entry per registered query). */
+  sources: PageRefreshSource[]
   errors: Array<{ message: string; info: QueryError | null }>
   refresh: () => void
 }
@@ -49,6 +57,8 @@ interface RefreshContextValue {
   refreshing: boolean
   lastSuccessAt: number | null
   failures: Array<{ message: string; info: QueryError | null }>
+  /** Named outcome of every source on the current page. */
+  sourceStates: Array<{ name: string; failed: boolean; message: string | null }>
   /** How many data sources the current page registered (for failure summaries). */
   total: number
 }
@@ -85,7 +95,9 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
         current &&
         current.loading === entry.loading &&
         current.count === entry.count &&
-        sameErrors(current.errors, entry.errors)
+        sameErrors(current.errors, entry.errors) &&
+        current.sources.length === entry.sources.length &&
+        current.sources.every((s, i) => s.name === entry.sources[i]?.name && s.error === entry.sources[i]?.error)
       ) {
         return prev
       }
@@ -99,6 +111,13 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
   const total = entries.reduce((sum, e) => sum + e.count, 0)
   const failures = useMemo(
     () => entries.flatMap((e) => e.errors),
+    [entries],
+  )
+  const sourceStates = useMemo(
+    () =>
+      entries.flatMap((e) =>
+        e.sources.map((s) => ({ name: s.name, failed: s.error !== null, message: s.error })),
+      ),
     [entries],
   )
   const clean = entries.length > 0 && !entries.some((e) => e.loading) && failures.length === 0
@@ -131,8 +150,8 @@ export function RefreshProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(
-    () => ({ setPage, runRefresh, busy, refreshing, lastSuccessAt, failures, total }),
-    [setPage, runRefresh, busy, refreshing, lastSuccessAt, failures, total],
+    () => ({ setPage, runRefresh, busy, refreshing, lastSuccessAt, failures, sourceStates, total }),
+    [setPage, runRefresh, busy, refreshing, lastSuccessAt, failures, sourceStates, total],
   )
 
   return <RefreshContext.Provider value={value}>{children}</RefreshContext.Provider>
@@ -149,28 +168,44 @@ export function useRefreshContext(): RefreshContextValue {
  * Pass the same `useQuery` results the page renders — the navbar then refreshes
  * exactly this page's data, preserving route, filters and pagination.
  */
-export function usePageRefresh(queries: RefreshableQuery[]): void {
+export function usePageRefresh(queries: RefreshableQuery[], names: readonly string[] = []): void {
   const { setPage } = useRefreshContext()
   const id = useId()
   const queriesRef = useRef(queries)
+  const namesRef = useRef(names)
   queriesRef.current = queries
+  namesRef.current = names
 
   const loading = queries.some((q) => q.loading)
   const errorKey = queries.map((q) => q.error ?? '').join('\u0000')
+  const namesKey = [...names].join('\u0000')
 
   useEffect(() => {
     const current = queriesRef.current
+    const currentNames = namesRef.current
     setPage(id, {
       loading,
       count: current.length,
+      sources: current.map((q, index) => ({
+        name: currentNames[index] ?? `Data source ${index + 1}`,
+        error: q.error,
+      })),
       errors: current
         .filter((q) => q.error !== null)
         .map((q) => ({ message: q.error as string, info: q.errorInfo })),
       refresh: () => {
-        for (const q of queriesRef.current) q.refetch()
+        // Sources refresh independently: one refetch that throws synchronously
+        // can never prevent the remaining sources from updating.
+        for (const q of queriesRef.current) {
+          try {
+            q.refetch()
+          } catch (err) {
+            console.error('[refresh] a data source failed to start its refetch', err)
+          }
+        }
       },
     })
-  }, [loading, errorKey, id, setPage])
+  }, [loading, errorKey, namesKey, id, setPage])
 
   useEffect(() => () => setPage(id, null), [id, setPage])
 }

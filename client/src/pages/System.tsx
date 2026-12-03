@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { KpiCard } from '../components/KpiCard'
 import { StatusBadge } from '../components/ui/Badge'
@@ -16,6 +17,7 @@ import {
   formatDuration,
   formatNumber,
   formatPct,
+  formatUptime,
   rayernReasonText,
   timeAgo,
   titleCase,
@@ -23,6 +25,8 @@ import {
 import type {
   DependencyConfigBlock,
   HealthStatus,
+  RayernSourceStatus,
+  RayernSourcesResponse,
   RayernSyncStatus,
   SchedulerStatusResponse,
   SyncDiagnostic,
@@ -43,9 +47,15 @@ export function SystemPage() {
   // Failures this backend hit while calling Rayern — captured at the outbound
   // HTTP layer, which is the only place a server-to-server failure is visible.
   const diagnosticsQ = useQuery(() => rayernService.syncDiagnostics(50))
+  // Independent per-source refresh state (attempt/success/failure per source).
+  const sourcesQ = useQuery(() => rayernService.sources())
   // Independent scheduler status, proxied server-side (no browser credential).
   const schedulerQ = useQuery(() => systemService.scheduler())
-  usePageRefresh([q, blocksQ, syntheticQ, diagnosticsQ, schedulerQ])
+  // Named sources let the refresh control say WHICH data failed or updated.
+  usePageRefresh(
+    [q, blocksQ, syntheticQ, diagnosticsQ, sourcesQ, schedulerQ],
+    ['System overview', 'Rayern metric blocks', 'Synthetic monitoring', 'Sync diagnostics', 'Snapshot data sources', 'Scheduler status'],
+  )
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-6">
@@ -57,10 +67,27 @@ export function SystemPage() {
         />
         <KpiCard label="Requests (24h)" value={q.data ? formatCompact(q.data.requestCount24h) : '—'} />
         <KpiCard label="Error rate" value={q.data ? formatPct(q.data.errorRatePct, 2) : '—'} tone={q.data && q.data.errorRatePct > 1 ? 'red' : 'default'} />
-        <KpiCard label="Latency p95" value={q.data ? `${q.data.latency.p95}ms` : '—'} sub={q.data ? `p50 ${q.data.latency.p50}ms · p99 ${q.data.latency.p99}ms` : undefined} />
+        <KpiCard
+          label="Latency p95"
+          value={q.data ? formatDuration(q.data.latency.p95) : '—'}
+          sub={q.data ? `p50 ${formatDuration(q.data.latency.p50)} · p99 ${formatDuration(q.data.latency.p99)}` : undefined}
+        />
       </div>
 
-      <SyncStatusCard sync={q.data?.sync} loading={q.loading} error={q.error} onRetry={q.refetch} />
+      <SyncStatusCard
+        sync={q.data?.sync}
+        scheduling={q.data?.scheduling}
+        loading={q.loading}
+        error={q.error}
+        onRetry={q.refetch}
+      />
+
+      <SnapshotSourcesCard
+        data={sourcesQ.data ?? null}
+        loading={sourcesQ.loading}
+        error={sourcesQ.error}
+        onRetry={sourcesQ.refetch}
+      />
 
       <SchedulerCard
         data={schedulerQ.data ?? undefined}
@@ -119,14 +146,15 @@ export function SystemPage() {
           <CardBody className="space-y-3">
             {q.data ? (
               (['p50', 'p90', 'p95', 'p99'] as const).map((k) => {
-                const value = q.data?.latency[k] ?? 0
+                // null = nothing measured in the window; never rendered as 0ms.
+                const value = q.data?.latency[k] ?? null
                 const max = 500
-                const width = Math.min(100, (value / max) * 100)
+                const width = value === null ? 0 : Math.min(100, (value / max) * 100)
                 return (
                   <div key={k}>
                     <div className="flex items-baseline justify-between text-xs">
                       <span className="font-medium uppercase text-ink-600">{k}</span>
-                      <span className="font-semibold text-ink-900">{value}ms</span>
+                      <span className="font-semibold text-ink-900">{formatDuration(value)}</span>
                     </div>
                     <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-ink-100">
                       <div className={`h-full rounded-full ${k === 'p99' ? 'bg-amber-500' : 'bg-emerald-600'}`} style={{ width: `${width}%` }} />
@@ -167,9 +195,17 @@ export function SystemPage() {
                     <td className="px-4 py-2.5 font-medium text-ink-900">{s.name}</td>
                     <td className="px-3 py-2.5 text-ink-600">{titleCase(s.kind)}</td>
                     <td className="px-3 py-2.5"><StatusBadge tone={tone(s.status)}>{titleCase(s.status)}</StatusBadge></td>
-                    <td className="px-3 py-2.5 text-right text-ink-700">{formatPct(s.uptimePct30d, 2)}</td>
-                    <td className="px-3 py-2.5 text-right text-ink-700">{s.latencyMsP50 === null ? <span className="text-ink-400">—</span> : `${s.latencyMsP50}ms`}</td>
-                    <td className="px-3 py-2.5 text-right text-ink-700">{s.latencyMsP95 === null ? <span className="text-ink-400">—</span> : `${s.latencyMsP95}ms`}</td>
+                    <td className="px-3 py-2.5 text-right text-ink-700">
+                      {s.uptimePct30d === null ? (
+                        <span className="text-xs text-ink-400" title="Monitoring history is insufficient to measure uptime">
+                          {formatUptime(null)}
+                        </span>
+                      ) : (
+                        formatUptime(s.uptimePct30d)
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-ink-700">{formatDuration(s.latencyMsP50)}</td>
+                    <td className="px-3 py-2.5 text-right text-ink-700">{formatDuration(s.latencyMsP95)}</td>
                     <td className="px-3 py-2.5 text-ink-600">{s.lastIncidentAt ? timeAgo(s.lastIncidentAt) : <span className="text-ink-400">None on record</span>}</td>
                   </tr>
                 ))}
@@ -516,20 +552,29 @@ function SyncDiagnosticsCard({
 
 function SyncStatusCard({
   sync,
+  scheduling,
   loading,
   error,
   onRetry,
 }: {
   sync: RayernSyncStatus | undefined
+  scheduling?: { triggerOwner: string; connected: boolean; verified: boolean; note: string }
   loading: boolean
   error: string | null
   onRetry: () => void
 }) {
+  const current = sync?.currentTransport ?? 'none'
+  const pull = sync?.pullHistory
+  // A retired transport's history is preserved but explicitly labelled — it is
+  // never shown as a current attempt or a current failure count.
+  const showPullHistory =
+    current !== 'pull' && pull !== undefined && (pull.lastAttemptAt !== null || pull.consecutiveFailures > 0)
+
   return (
     <Card>
       <CardHeader
         title="Rayern synchronization"
-        subtitle="Rayern generates aggregate snapshots and pushes them here; this dashboard stores and serves them. The transport actually configured is shown below."
+        subtitle="Rayern generates aggregate snapshots and pushes them here; this dashboard receives, validates and stores them. Attempt and failure counters describe the current transport only."
       />
       <CardBody>
         {loading ? (
@@ -545,26 +590,231 @@ function SyncStatusCard({
             wake Rayern, or <code className="rounded bg-ink-100 px-1 text-xs">RAYERN_SYNC_ENDPOINT</code> for the legacy pull fallback.
           </p>
         ) : (
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-            <StatusBadge tone={sync.status === 'healthy' ? 'green' : sync.status === 'degraded' ? 'amber' : 'red'}>
-              {titleCase(sync.status)}
-            </StatusBadge>
-            <span className="text-ink-600">
-              Last successful sync:{' '}
-              <span className="font-medium text-ink-800">
-                {sync.lastSuccessAt ? timeAgo(sync.lastSuccessAt) : 'never'}
-                {sync.lastSuccessTransport && <> · transport: {sync.lastSuccessTransport}</>}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <StatusBadge tone={sync.status === 'healthy' ? 'green' : sync.status === 'degraded' ? 'amber' : 'red'}>
+                {titleCase(sync.status)}
+              </StatusBadge>
+              <span className="text-ink-600">
+                Last successful snapshot:{' '}
+                <span className="font-medium text-ink-800">
+                  {sync.lastSuccessAt ? timeAgo(sync.lastSuccessAt) : 'never'}
+                  {sync.lastSuccessTransport && <> · received via {sync.lastSuccessTransport}</>}
+                </span>
               </span>
-            </span>
-            <span className="text-ink-600">
-              Last attempt: <span className="font-medium text-ink-800">{sync.lastAttemptAt ? timeAgo(sync.lastAttemptAt) : 'never'}</span>
-            </span>
-            {sync.consecutiveFailures > 0 ? (
-              <span className="font-medium text-red-600">{sync.consecutiveFailures} consecutive failures</span>
+              <span className="text-ink-600">
+                {current === 'pull' ? 'Last pull attempt' : 'Last receipt attempt'}:{' '}
+                <span className="font-medium text-ink-800">
+                  {sync.lastAttemptAt ? timeAgo(sync.lastAttemptAt) : 'none recorded'}
+                </span>
+              </span>
+              {sync.consecutiveFailures > 0 ? (
+                <span className="font-medium text-red-600">
+                  {sync.consecutiveFailures} consecutive {current === 'pull' ? 'pull' : 'receipt'} failure(s)
+                </span>
+              ) : null}
+              {sync.stale ? <span className="font-medium text-amber-600">No recent snapshot — data may be stale</span> : null}
+            </div>
+
+            {sync.lastError ? (
+              <p className="truncate text-xs text-red-600" title={sync.lastError}>
+                Last {current === 'pull' ? 'pull' : 'receipt'} error: {sync.lastError}
+              </p>
             ) : null}
-            {sync.stale ? <span className="font-medium text-amber-600">Data may be stale</span> : null}
-            {sync.lastError ? <span className="w-full truncate text-xs text-red-600" title={sync.lastError}>Last error: {sync.lastError}</span> : null}
+
+            {sync.evidence ? <p className="text-xs leading-relaxed text-ink-500">{sync.evidence}</p> : null}
+
+            {scheduling ? (
+              <p className="text-xs leading-relaxed text-ink-500">
+                Scheduled trigger: <span className="font-medium text-ink-700">{scheduling.triggerOwner}</span>{' '}
+                {scheduling.connected && scheduling.verified ? '· connected' : '· not connected / not measured'}.{' '}
+                {scheduling.note}
+              </p>
+            ) : null}
+
+            {showPullHistory && pull ? (
+              <div className="rounded-md border border-ink-200 bg-ink-50 px-3 py-2 text-xs leading-relaxed text-ink-600">
+                <span className="font-medium text-ink-700">Legacy pull (retired — historical only):</span>{' '}
+                {pull.lastAttemptAt ? `last attempt ${timeAgo(pull.lastAttemptAt)}` : 'no attempt recorded'}
+                {pull.consecutiveFailures > 0 ? ` · ${pull.consecutiveFailures} failure(s) at that time` : ''}
+                {pull.lastError ? ` · ${pull.lastError}` : ''}. These are kept for history and are not counted against
+                the current push integration.
+              </div>
+            ) : null}
           </div>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  accounts: 'Accounts',
+  workspaces: 'Workspaces',
+  billing: 'Billing',
+  services: 'Service health',
+  instrumentation: 'Instrumentation blocks',
+  analytics: 'Extended analytics',
+}
+
+const SOURCE_STATUS_LABEL: Record<RayernSourceStatus['status'], string> = {
+  updated: 'Updated',
+  failed: 'Failed',
+  stale: 'Stale',
+  never_received: 'Never received',
+}
+
+function sourceTone(status: RayernSourceStatus['status']): 'green' | 'red' | 'amber' | 'neutral' {
+  return status === 'updated' ? 'green' : status === 'failed' ? 'red' : status === 'stale' ? 'amber' : 'neutral'
+}
+
+/**
+ * Independent refresh state of every snapshot data source, plus the receipt.
+ *
+ * Generation and delivery happen on Rayern and are not verified here; receipt,
+ * validation and per-source persistence are measured. A failed source shows
+ * its own sanitized reason and can be retried on its own.
+ */
+function SnapshotSourcesCard({
+  data,
+  loading,
+  error,
+  onRetry,
+}: {
+  data: RayernSourcesResponse | null
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+}) {
+  const [retrying, setRetrying] = useState<string | null>(null)
+  const [result, setResult] = useState<string | null>(null)
+
+  const retry = async (source: string): Promise<void> => {
+    setRetrying(source)
+    setResult(null)
+    try {
+      const outcome = await rayernService.retrySource(source)
+      setResult(
+        outcome.ok
+          ? `${SOURCE_LABELS[source] ?? source} re-applied from the latest snapshot (${outcome.records} record(s)).`
+          : `Retry did not succeed: ${outcome.error ?? 'unknown error'}`,
+      )
+      onRetry()
+    } catch (err) {
+      setResult(err instanceof Error ? err.message : 'Retry request failed')
+    } finally {
+      setRetrying(null)
+    }
+  }
+
+  const receipt = data?.receipt ?? null
+
+  return (
+    <Card>
+      <CardHeader
+        title="Snapshot data sources"
+        subtitle="Each source refreshes and persists independently. Receipt and persistence are measured here; Rayern-side generation and delivery are not independently verified."
+      />
+      <CardBody className="space-y-4">
+        {loading ? (
+          <LoadingBlock rows={5} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={onRetry} />
+        ) : !data ? (
+          <p className="text-sm text-ink-500">Data source status is not available.</p>
+        ) : (
+          <>
+            <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-ink-400">1 · Generation (Rayern)</dt>
+                <dd className="mt-0.5 font-medium text-ink-800">
+                  {receipt?.generatedAt ? formatDateTime(receipt.generatedAt) : 'Not reported'}
+                </dd>
+                <dd className="text-xs text-ink-500">Reported by Rayern — not verified here</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-ink-400">2 · Delivery</dt>
+                <dd className="mt-0.5 font-medium text-ink-800">
+                  {receipt?.receivedAt ? timeAgo(receipt.receivedAt) : 'None received'}
+                </dd>
+                <dd className="text-xs text-ink-500">Inferred from receipt — delivery itself is not verified</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-ink-400">3 · Receipt &amp; validation</dt>
+                <dd className="mt-0.5 font-medium text-ink-800">
+                  {receipt?.status ? titleCase(receipt.status) : 'Nothing received yet'}
+                </dd>
+                <dd className="text-xs text-ink-500">
+                  {receipt?.snapshotId ? `Snapshot ${receipt.snapshotId}` : 'No snapshot id'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-ink-400">4 · Persistence</dt>
+                <dd className="mt-0.5 font-medium text-ink-800">
+                  {data.sources.filter((s) => s.status === 'updated').length} of {data.sources.length} sources updated
+                </dd>
+                <dd className="text-xs text-ink-500">Per-source outcomes below</dd>
+              </div>
+            </dl>
+
+            {receipt?.error ? (
+              <p className="text-xs leading-relaxed text-red-700">{receipt.error}</p>
+            ) : null}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-ink-200 bg-ink-50/60 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+                    <th scope="col" className="px-4 py-2.5">Source</th>
+                    <th scope="col" className="px-3 py-2.5">Status</th>
+                    <th scope="col" className="px-3 py-2.5">Last success</th>
+                    <th scope="col" className="px-3 py-2.5">Last failure</th>
+                    <th scope="col" className="px-3 py-2.5">Reason</th>
+                    <th scope="col" className="px-3 py-2.5 text-right">Retry</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.sources.map((source) => (
+                    <tr key={source.source} className="border-b border-ink-100 last:border-0 align-top">
+                      <td className="px-4 py-2.5 font-medium text-ink-900">{SOURCE_LABELS[source.source] ?? source.source}</td>
+                      <td className="px-3 py-2.5">
+                        <StatusBadge tone={sourceTone(source.status)}>{SOURCE_STATUS_LABEL[source.status]}</StatusBadge>
+                        {source.consecutiveFailures > 0 ? (
+                          <span className="ml-2 text-xs text-red-600">{source.consecutiveFailures}× in a row</span>
+                        ) : null}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-ink-600">
+                        {source.lastSuccessAt ? timeAgo(source.lastSuccessAt) : <span className="text-ink-400">Never</span>}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-ink-600">
+                        {source.lastFailureAt ? timeAgo(source.lastFailureAt) : <span className="text-ink-400">None</span>}
+                      </td>
+                      <td className="max-w-[24rem] px-3 py-2.5 text-xs text-ink-600">
+                        {source.lastError ?? <span className="text-ink-400">—</span>}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void retry(source.source)}
+                          disabled={retrying !== null}
+                          className="rounded-md border border-ink-200 bg-white px-2 py-1 text-xs font-medium text-ink-700 hover:bg-ink-100 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {retrying === source.source ? 'Retrying…' : 'Retry'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {result ? <p className="text-xs leading-relaxed text-ink-700">{result}</p> : null}
+
+            <p className="text-xs leading-relaxed text-ink-500">
+              {data.meta.note} A failed source keeps its last-known-good values and never rolls back another source;
+              retrying it does not refresh the others or advance the integration’s last-success time.
+            </p>
+          </>
         )}
       </CardBody>
     </Card>
@@ -591,16 +841,21 @@ function SchedulerCard({
   onRetry: () => void
 }) {
   const status = data?.status ?? null
+  const retired = data?.retired === true
+  // A retired scheduler is history, not a current failure: its old HTTP 503
+  // must never colour this page red or feed the overall status.
   const stateTone =
-    !data || !data.configured || !data.reachable
-      ? 'amber'
-      : status?.edgeChallenge
-        ? 'red'
-        : status?.state === 'ok'
-          ? 'green'
-          : status?.state === 'failing'
-            ? 'red'
-            : 'amber'
+    retired
+      ? 'neutral'
+      : !data || !data.configured || !data.reachable
+        ? 'amber'
+        : status?.edgeChallenge
+          ? 'red'
+          : status?.state === 'ok'
+            ? 'green'
+            : status?.state === 'failing'
+              ? 'red'
+              : 'amber'
 
   return (
     <Card>
@@ -608,7 +863,9 @@ function SchedulerCard({
         title="Snapshot scheduler"
         subtitle="Independent service that wakes Rayern every interval; it stores no customer data and generates no snapshots itself"
         actions={
-          data?.configured ? (
+          retired ? (
+            <StatusBadge tone="neutral">Retired</StatusBadge>
+          ) : data?.configured ? (
             <StatusBadge tone={stateTone}>{titleCase(status?.state ?? (data.reachable ? 'unknown' : 'unreachable'))}</StatusBadge>
           ) : (
             <StatusBadge tone="amber">Not configured</StatusBadge>
@@ -620,6 +877,10 @@ function SchedulerCard({
           <LoadingBlock rows={2} />
         ) : error ? (
           <ErrorState message={error} onRetry={onRetry} />
+        ) : retired ? (
+          <p className="text-sm leading-relaxed text-ink-600">
+            {data?.reason}
+          </p>
         ) : !data || !data.configured ? (
           <p className="text-sm text-ink-500">
             {data?.reason ?? 'The external scheduler is not configured for this deployment.'} The dashboard cannot confirm the

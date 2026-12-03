@@ -24,10 +24,58 @@ export function formatPct(n: number | null | undefined, digits = 1): string {
 /** Alias kept for callers that prefer the longer name. */
 export const formatPercentage = formatPct
 
+/**
+ * Uptime is either measured (including a real 0%) or genuinely not measured.
+ * A NULL measurement is never rendered as 0% or 100%.
+ */
+export function formatUptime(pct: number | null | undefined, digits = 2): string {
+  if (pct === null || pct === undefined || !Number.isFinite(pct)) return 'Not measured'
+  return formatPct(pct, digits)
+}
+
+/** Trims insignificant trailing zeros from a fixed-precision number string. */
+function trimZeros(value: string): string {
+  return value.includes('.') ? value.replace(/\.?0+$/, '') : value
+}
+
+/**
+ * Formats a latency in milliseconds, consistently across the dashboard.
+ *
+ *  - below 1,000 ms: milliseconds, rounded to at most 2 decimal places
+ *  - at or above 1,000 ms: seconds, rounded to at most 2 decimal places
+ *  - trailing zeros are removed (5.70 → 5.7, 4.00 → 4)
+ *  - null / undefined / non-finite: an em dash, never NaN or Infinity
+ *
+ * Presentation only: the API and database keep their original precision.
+ */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—'
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  return `${(ms / 1000).toFixed(2)}s`
+  if (ms < 1000) return `${trimZeros(ms.toFixed(2))}ms`
+  return `${trimZeros((ms / 1000).toFixed(2))}s`
+}
+
+/**
+ * Provider log retention: Rayern keeps at most 7 days of log entries. A client
+ * must never ask for a wider window, and the oldest moment it may request is
+ * computed here (with a small safety margin) rather than trusting the clock
+ * twice. Data older than this was never retained and cannot be retrieved.
+ */
+export const LOG_RETENTION_DAYS = 7
+const LOG_RETENTION_MARGIN_MS = 60_000
+
+export function logRetentionBoundary(now = Date.now()): number {
+  return now - LOG_RETENTION_DAYS * 86_400_000
+}
+
+/**
+ * ISO start for a log range, always inside the provider's retention window.
+ * "All" means all RETAINED entries, not all time.
+ */
+export function logSinceForRange(range: '24h' | '7d' | 'all', now = Date.now()): string {
+  const days = range === '24h' ? 1 : LOG_RETENTION_DAYS
+  const requested = now - days * 86_400_000
+  const oldestPermitted = logRetentionBoundary(now) + LOG_RETENTION_MARGIN_MS
+  return new Date(Math.max(requested, oldestPermitted)).toISOString()
 }
 
 /** Alias kept for callers that prefer the shorter name. */

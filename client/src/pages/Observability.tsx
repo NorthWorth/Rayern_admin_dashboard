@@ -16,6 +16,7 @@ import {
   formatDuration,
   formatNumber,
   formatPct,
+  logSinceForRange,
   rayernReasonText,
   timeAgo,
   titleCase,
@@ -34,22 +35,23 @@ function levelTone(level: string | null): 'neutral' | 'amber' | 'red' {
   return 'neutral'
 }
 
-/** ISO timestamp for a bounded log range, or undefined for “all time”. */
-function sinceIso(range: '24h' | '7d' | 'all'): string | undefined {
-  const days = range === '24h' ? 1 : range === '7d' ? 7 : 0
-  return days === 0 ? undefined : new Date(Date.now() - days * 86_400_000).toISOString()
-}
-
 export function ObservabilityPage() {
   const q = useQuery(() => observabilityService.overview())
   const instQ = useQuery(() => rayernService.blocks())
   const [logLevel, setLogLevel] = useState<'all' | 'error' | 'warn'>('all')
   const [logRange, setLogRange] = useState<'24h' | '7d' | 'all'>('7d')
   const logsQ = useQuery(
-    () => rayernService.logs({ limit: 200, level: logLevel === 'all' ? undefined : logLevel, since: sinceIso(logRange) }),
+    () =>
+      rayernService.logs({
+        limit: 200,
+        level: logLevel === 'all' ? undefined : logLevel,
+        // Never asks for a window the provider no longer retains: the boundary
+        // is computed here, and the backend enforces it again server-side.
+        since: logSinceForRange(logRange),
+      }),
     [logLevel, logRange],
   )
-  usePageRefresh([q, instQ, logsQ])
+  usePageRefresh([q, instQ, logsQ], ['Service telemetry', 'Rayern metric blocks', 'Server log'])
   const [traceFilter, setTraceFilter] = useState<string | null>(null)
 
   const endpointHealth = instQ.data?.blocks.endpointHealth ?? null
@@ -229,7 +231,7 @@ export function ObservabilityPage() {
       <Card>
         <CardHeader
           title="Server log"
-          subtitle="Sanitized 5xx and warning entries from Rayern’s bounded in-process log store"
+          subtitle="Sanitized 5xx and warning entries from Rayern’s bounded in-process store — retention is 7 days, and older lines were never retained"
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Select
@@ -250,7 +252,7 @@ export function ObservabilityPage() {
               >
                 <option value="24h">Last 24 hours</option>
                 <option value="7d">Last 7 days</option>
-                <option value="all">All stored</option>
+                <option value="all">All retained (7d)</option>
               </Select>
             </div>
           }
@@ -333,6 +335,12 @@ export function ObservabilityPage() {
               {' '}Message text is scrubbed by Rayern before storage and allow-listed by the dashboard proxy — no tokens,
               headers or request bodies are ever returned. Fetched {logsQ.data ? timeAgo(logsQ.data.meta.fetchedAt) : '—'}
               {logsQ.data?.meta.requestId ? ` (request ${logsQ.data.meta.requestId})` : ''}.
+              {logsQ.data?.meta.oldestAvailableAt
+                ? ` Rayern retains logs from ${formatDateTime(logsQ.data.meta.oldestAvailableAt)} onward.` +
+                  (logsQ.data.meta.preRetentionEntries
+                    ? ` ${logsQ.data.meta.preRetentionEntries} older line(s) here come from this dashboard's local cache; anything not cached before expiry is unavailable.`
+                    : ' Older lines were never retained and cannot be retrieved.')
+                : ''}
             </MetricNote>
           </CardBody>
         )}

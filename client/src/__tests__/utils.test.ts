@@ -24,8 +24,8 @@ describe('formatDuration', () => {
     expect(formatDuration(null)).toBe('—')
   })
 
-  it('rounds small millisecond values', () => {
-    expect(formatDuration(369.416)).toBe('369ms')
+  it('rounds small millisecond values to at most two decimals', () => {
+    expect(formatDuration(369.416)).toBe('369.42ms')
   })
 
   it('formats large millisecond values in seconds', () => {

@@ -97,6 +97,15 @@ describe('ordinary Update does not call Rayern (local-only refresh)', () => {
         lastError: null,
         consecutiveFailures: 0,
       })),
+      // /rayern/snapshot-status also reports the latest receipt (local read).
+      getSnapshotReceipt: vi.fn(async () => ({
+        snapshotId: 'snap-1',
+        status: 'success',
+        generatedAt: '2026-11-15T09:54:00.000Z',
+        receivedAt: '2026-11-15T09:55:00.000Z',
+        error: null,
+        sources: null,
+      })),
     }))
 
     const [{ rayernInternalRouter }, authModule] = await Promise.all([

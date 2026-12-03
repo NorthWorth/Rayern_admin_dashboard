@@ -6,6 +6,7 @@ import {
   classifyFetchError,
   readBodyExcerpt,
   recordSyncDiagnostic,
+  sanitizeSourceError,
   type SyncDiagnosticOutcome,
 } from './syncDiagnostics'
 import { logOutboundRayern } from './requestContext'
@@ -196,65 +197,132 @@ export function unwrapRayernEnvelope(raw: unknown): { ok: true; value: unknown }
  * Billing is stored under its own key so it can be refreshed independently
  * without disturbing accounts/workspaces.
  */
-export async function storePayload(data: SyncPayloadData, exec: SqlExecutor = db): Promise<string[]> {
-  const sections: string[] = []
+/** The aggregate sections of a snapshot, each persisted independently. */
+export type AggregateSection = 'accounts' | 'workspaces' | 'billing' | 'services' | 'telemetry'
 
-  const upsertState = async (key: string, value: unknown): Promise<void> => {
-    await exec.query(
-      `INSERT INTO rayern_sync_state (key, payload, updated_at)
-       VALUES ($1, $2, now())
-       ON CONFLICT (key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()`,
-      [key, JSON.stringify(value)],
-    )
-  }
+export interface SectionWriteResult {
+  /** Rows/records actually written by this section. */
+  records: number
+  /**
+   * Per-row failures that were isolated (currently service_health rows).
+   * Empty for section-level success. A non-empty list means the section was
+   * written partially: the successful rows are durable, the failed rows kept
+   * their last-known-good values.
+   */
+  rowErrors: string[]
+}
 
-  if (data.accounts !== undefined) {
-    await upsertState('accounts', data.accounts)
-    sections.push('accounts')
-  }
+async function upsertStateValue(exec: SqlExecutor, key: string, value: unknown): Promise<void> {
+  await exec.query(
+    `INSERT INTO rayern_sync_state (key, payload, updated_at)
+     VALUES ($1, $2, now())
+     ON CONFLICT (key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()`,
+    [key, JSON.stringify(value)],
+  )
+}
 
-  if (data.workspaces !== undefined) {
-    await upsertState('workspaces', data.workspaces)
-    sections.push('workspaces')
-  }
-
-  if (data.billing !== undefined) {
-    await upsertState('billing', data.billing)
-    sections.push('billing')
-  }
-
-  if (data.services !== undefined && data.services.length > 0) {
-    for (const s of data.services) {
-      await exec.query(
-        `INSERT INTO service_health (service, kind, status, uptime_pct_30d, latency_p50, latency_p95, last_incident_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (service, kind) DO UPDATE SET
-           status = EXCLUDED.status,
-           uptime_pct_30d = EXCLUDED.uptime_pct_30d,
-           latency_p50 = EXCLUDED.latency_p50,
-           latency_p95 = EXCLUDED.latency_p95,
-           last_incident_at = EXCLUDED.last_incident_at`,
-        [
-          s.service,
-          s.kind,
-          s.status,
-          s.uptimePct30d,
-          s.latencyMsP50,
-          s.latencyMsP95,
-          s.lastIncidentAt,
-        ],
-      )
+/**
+ * Persists exactly ONE aggregate section.
+ *
+ * Services are written row by row behind a SAVEPOINT: a single service row
+ * with an unusable measurement can never abort the other rows, the other
+ * sections, or the whole snapshot. Failed rows keep their previous values.
+ */
+export async function storePayloadSection(
+  section: AggregateSection,
+  data: SyncPayloadData,
+  exec: SqlExecutor = db,
+  opts: { inTransaction?: boolean } = {},
+): Promise<SectionWriteResult> {
+  switch (section) {
+    case 'accounts':
+      if (data.accounts === undefined) return { records: 0, rowErrors: [] }
+      await upsertStateValue(exec, 'accounts', data.accounts)
+      return { records: 1, rowErrors: [] }
+    case 'workspaces':
+      if (data.workspaces === undefined) return { records: 0, rowErrors: [] }
+      await upsertStateValue(exec, 'workspaces', data.workspaces)
+      return { records: 1, rowErrors: [] }
+    case 'billing':
+      if (data.billing === undefined) return { records: 0, rowErrors: [] }
+      await upsertStateValue(exec, 'billing', data.billing)
+      return { records: 1, rowErrors: [] }
+    case 'telemetry':
+      if (data.telemetry === undefined) return { records: 0, rowErrors: [] }
+      await upsertStateValue(exec, 'telemetry', data.telemetry)
+      return { records: 1, rowErrors: [] }
+    case 'services': {
+      const services = data.services ?? []
+      if (services.length === 0) return { records: 0, rowErrors: [] }
+      // Savepoints are only valid inside a transaction. The pull path calls
+      // this without one, so it gets its own bounded transaction per section.
+      if (!opts.inTransaction) {
+        return withTransaction((tx) => storePayloadSection('services', data, tx, { inTransaction: true }))
+      }
+      let records = 0
+      const rowErrors: string[] = []
+      for (const s of services) {
+        await exec.query('SAVEPOINT service_health_row')
+        try {
+          await exec.query(
+            `INSERT INTO service_health (service, kind, status, uptime_pct_30d, latency_p50, latency_p95, last_incident_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (service, kind) DO UPDATE SET
+               status = EXCLUDED.status,
+               uptime_pct_30d = EXCLUDED.uptime_pct_30d,
+               latency_p50 = EXCLUDED.latency_p50,
+               latency_p95 = EXCLUDED.latency_p95,
+               last_incident_at = EXCLUDED.last_incident_at`,
+            [s.service, s.kind, s.status, s.uptimePct30d, s.latencyMsP50, s.latencyMsP95, s.lastIncidentAt],
+          )
+          await exec.query('RELEASE SAVEPOINT service_health_row')
+          records += 1
+        } catch (err) {
+          // Isolate the row: undo just this statement, keep the previous value
+          // for it, and keep every other service's successful write.
+          await exec.query('ROLLBACK TO SAVEPOINT service_health_row')
+          await exec.query('RELEASE SAVEPOINT service_health_row')
+          rowErrors.push(`${s.service}: ${sanitizeSourceError(err)}`)
+        }
+      }
+      return { records, rowErrors }
     }
-    await upsertState('services', data.services)
-    sections.push('services')
   }
+}
 
-  if (data.telemetry !== undefined) {
-    await upsertState('telemetry', data.telemetry)
-    sections.push('telemetry')
+/**
+ * Persists the aggregate sections sequentially. Each section is independent;
+ * a failure is reported per section and never rolls back another. Returns the
+ * sections that were written plus any sanitized per-section failures.
+ */
+export async function storePayload(
+  data: SyncPayloadData,
+  exec: SqlExecutor = db,
+): Promise<{ sections: string[]; failures: Array<{ section: AggregateSection; error: string }> }> {
+  const sections: string[] = []
+  const failures: Array<{ section: AggregateSection; error: string }> = []
+  const present: AggregateSection[] = []
+  if (data.accounts !== undefined) present.push('accounts')
+  if (data.workspaces !== undefined) present.push('workspaces')
+  if (data.billing !== undefined) present.push('billing')
+  if ((data.services?.length ?? 0) > 0) present.push('services')
+  if (data.telemetry !== undefined) present.push('telemetry')
+
+  for (const section of present) {
+    try {
+      const result = await storePayloadSection(section, data, exec)
+      if (result.records > 0) sections.push(section)
+      if (result.rowErrors.length > 0) {
+        failures.push({
+          section,
+          error: `${result.rowErrors.length} row(s) could not be persisted: ${result.rowErrors[0]}`,
+        })
+      }
+    } catch (err) {
+      failures.push({ section, error: sanitizeSourceError(err) })
+    }
   }
-
-  return sections
+  return { sections, failures }
 }
 
 /**
@@ -507,7 +575,7 @@ export async function writeCachedRayernLogs(
 
 
 // Re-export query because this module already owns the persistence helpers.
-import { query, db, type SqlExecutor } from './db'
+import { query, db, withTransaction, type SqlExecutor } from './db'
 import { config, rayernSyncEnabled } from './config'
 
 /* ------------------- Restored payload/sync observability ------------------ */
@@ -553,8 +621,10 @@ export function formatIntervalMs(ms: number): string {
 /* ------------------------------ Sync state I/O ----------------------------- */
 
 interface SyncStatusRow {
+  /** Pull-transport columns (legacy/fallback worker). Never the push state. */
   last_attempt_at: Date | null
   last_success_at: Date | null
+  pull_last_success_at: Date | null
   last_success_transport: 'pull' | 'push' | null
   last_failure_at: Date | null
   last_error: string | null
@@ -562,12 +632,19 @@ interface SyncStatusRow {
   enabled: boolean
   last_duration_ms: number | null
   last_http_status: number | null
+  /** Push-transport receipt bookkeeping, independent of the pull columns. */
+  push_last_attempt_at: Date | null
+  push_last_success_at: Date | null
+  push_last_failure_at: Date | null
+  push_last_error: string | null
+  push_consecutive_failures: number
 }
 
 async function readSyncStatus(): Promise<SyncStatusRow | null> {
   const rows = await query<SyncStatusRow>(
-    `SELECT last_attempt_at, last_success_at, last_success_transport, last_failure_at, last_error, consecutive_failures, enabled,
-            last_duration_ms, last_http_status
+    `SELECT last_attempt_at, last_success_at, pull_last_success_at, last_success_transport, last_failure_at, last_error, consecutive_failures, enabled,
+            last_duration_ms, last_http_status,
+            push_last_attempt_at, push_last_success_at, push_last_failure_at, push_last_error, push_consecutive_failures
      FROM sync_status WHERE id = 1`,
   )
   return rows[0] ?? null
@@ -593,7 +670,8 @@ async function markAttempt(): Promise<void> {
 async function markSuccess(sections: string[], durationMs: number, httpStatus: number | null): Promise<void> {
   await query(
     `UPDATE sync_status
-     SET last_success_at = now(), last_success_transport = 'pull', last_failure_at = NULL, last_error = NULL,
+     SET last_success_at = now(), last_success_transport = 'pull', pull_last_success_at = now(),
+         last_failure_at = NULL, last_error = NULL,
          consecutive_failures = 0, updated_at = now(),
          last_duration_ms = $1, last_http_status = COALESCE($2, last_http_status)
      WHERE id = 1`,
@@ -613,8 +691,45 @@ async function markSuccess(sections: string[], durationMs: number, httpStatus: n
 export async function markPushSyncSuccess(exec: SqlExecutor = db): Promise<void> {
   await exec.query(
     `UPDATE sync_status
-     SET last_success_at = now(), last_success_transport = 'push', updated_at = now()
+     SET last_success_at = now(),
+         last_success_transport = 'push',
+         push_last_attempt_at = COALESCE(push_last_attempt_at, now()),
+         push_last_success_at = now(),
+         push_consecutive_failures = 0,
+         push_last_error = NULL,
+         updated_at = now()
      WHERE id = 1`,
+  )
+}
+
+/**
+ * Records that a push delivery was attempted (a snapshot authenticated and
+ * reached the ingestion route). This is receipt evidence only: it does not
+ * claim Rayern generated or delivered the snapshot on its own schedule.
+ */
+export async function markPushAttempt(): Promise<void> {
+  await query(
+    `UPDATE sync_status
+     SET push_last_attempt_at = now(), updated_at = now()
+     WHERE id = 1`,
+  )
+}
+
+/**
+ * Records a failed push receipt (validation, persistence or transport-level
+ * rejection). Only the push counters move — the retired pull attempt/failure
+ * history is left untouched and is never repurposed as push evidence.
+ */
+export async function markPushFailure(error: string): Promise<void> {
+  await query(
+    `UPDATE sync_status
+     SET push_last_attempt_at = COALESCE(push_last_attempt_at, now()),
+         push_last_failure_at = now(),
+         push_last_error = $1,
+         push_consecutive_failures = push_consecutive_failures + 1,
+         updated_at = now()
+     WHERE id = 1`,
+    [error.slice(0, 500)],
   )
 }
 
@@ -947,7 +1062,14 @@ export async function syncOnce(trigger: 'scheduled' | 'manual' | 'boot'): Promis
       `[dashboard-sync] Rayern metrics received: totalAccounts=${parsed.data.accounts ? parsed.data.accounts.totalAccounts : 'n/a'} billing=${parsed.data.billing ? 'yes' : 'no'}`,
     )
 
-    const sections = await storePayload(parsed.data)
+    // Each aggregate section is persisted independently: one section's write
+    // failure can never roll back the others or turn a successful pull into a
+    // recorded failure. The failed section keeps its last-known-good value.
+    const stored = await storePayload(parsed.data)
+    const sections = stored.sections
+    for (const failure of stored.failures) {
+      console.warn(`[dashboard-sync] section ${failure.section} was not persisted: ${failure.error}`)
+    }
 
     // Instrumentation blocks are additive and best-effort: they are validated
     // and persisted separately so a malformed block can never fail a sync that
@@ -1169,10 +1291,54 @@ export function startWakeupWorker(): void {
 }
 
 /**
+ * One transport's own execution history. `retired` marks a transport that is
+ * no longer configured: its history is preserved and displayed as historical
+ * evidence, but it can never become the current health signal.
+ */
+export interface TransportHistory {
+  configured: boolean
+  retired: boolean
+  lastAttemptAt: string | null
+  lastSuccessAt: string | null
+  lastFailureAt: string | null
+  lastError: string | null
+  consecutiveFailures: number
+  lastHttpStatus: number | null
+  lastDurationMs: number | null
+}
+
+export type SyncCurrentTransport = 'push' | 'pull' | 'none'
+
+/**
+ * Transport-aware sync health.
+ *
+ * Only the CURRENT transport's evidence can make the integration healthy or
+ * failing. Retired pull history is not ignored — it is preserved and returned
+ * separately as `pullHistory` — but it never contributes a failure count or
+ * "last attempt" to a push deployment.
+ */
+export function computeSyncHealth(input: {
+  enabled: boolean
+  currentTransport: SyncCurrentTransport
+  lastSuccessAt: string | null
+  consecutiveFailures: number
+  stale: boolean
+}): 'healthy' | 'degraded' | 'failing' | 'unknown' {
+  if (!input.enabled) return 'unknown'
+  if (input.consecutiveFailures >= 3) return 'failing'
+  if (input.stale && input.lastSuccessAt !== null) return 'failing'
+  if (input.consecutiveFailures >= 1) return 'degraded'
+  if (input.lastSuccessAt === null) return 'degraded'
+  if (input.currentTransport === 'none') return 'unknown'
+  return 'healthy'
+}
+
+/**
  * Shape returned by the /system overview for the sync-status card.
- * Includes full operational sync observability: duration, last HTTP status,
- * the timestamp of the last SUCCESSFULLY STORED data (distinct from the last
- * attempt — a failed attempt never moves it), and any active rate-limit window.
+ *
+ * Top-level attempt/failure fields describe the CURRENT transport only. The
+ * per-transport blocks are always present so the UI can label retired pull
+ * evidence as historical instead of implying it is happening now.
  */
 export async function getSyncStatus(): Promise<{
   enabled: boolean
@@ -1191,6 +1357,8 @@ export async function getSyncStatus(): Promise<{
   rateLimitedUntil: string | null
   /** Which transports are actually configured: pull / push / both / none. */
   transport: 'push' | 'pull' | 'both' | 'none'
+  /** The transport whose evidence the top-level fields describe. */
+  currentTransport: SyncCurrentTransport
   pullEnabled: boolean
   pushEnabled: boolean
   wakeEnabled: boolean
@@ -1198,6 +1366,8 @@ export async function getSyncStatus(): Promise<{
   freshnessWindowMs: number
   /** Cadence the deployment is expected to deliver data on. */
   expectedIntervalMs: number
+  pullHistory: TransportHistory
+  pushHistory: TransportHistory
 }> {
   let row: SyncStatusRow | null = null
   try {
@@ -1218,19 +1388,63 @@ export async function getSyncStatus(): Promise<{
   } catch {
     dataUpdatedAt = null
   }
-  const lastSuccessAt = row?.last_success_at?.toISOString() ?? null
-
-  // Transport awareness. Push delivery is a first-class transport, so staleness
-  // must NOT depend on a pull endpoint existing: a push-only deployment becomes
-  // stale when no successful snapshot has arrived inside the freshness window.
-  const pullEnabled = rayernSyncEnabled()
   const pushEnabled = Boolean(process.env.RAYERN_SNAPSHOT_TOKEN?.trim())
+  const pullEnabled = rayernSyncEnabled()
   const wakeEnabled = Boolean(config.rayern.wakeupEndpoint)
   const enabled = pullEnabled || pushEnabled || wakeEnabled
+
+  // The transport that actually receives snapshots now. Push receipts win
+  // whenever push is configured; a pull-only deployment reports pull.
+  const currentTransport: SyncCurrentTransport = pushEnabled ? 'push' : pullEnabled ? 'pull' : 'none'
+
+  const isoOrNull = (value: Date | null | undefined): string | null =>
+    value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : null
+
+  const pushLastSuccessAt = isoOrNull(
+    row?.push_last_success_at ?? (row?.last_success_transport === 'push' ? row?.last_success_at ?? null : null),
+  )
+  const pullLastSuccessAt = isoOrNull(
+    row?.pull_last_success_at ?? (row?.last_success_transport === 'pull' ? row?.last_success_at ?? null : null),
+  )
+
+  const pullHistory: TransportHistory = {
+    configured: pullEnabled,
+    retired: !pullEnabled,
+    lastAttemptAt: isoOrNull(row?.last_attempt_at),
+    lastSuccessAt: pullLastSuccessAt,
+    lastFailureAt: isoOrNull(row?.last_failure_at),
+    lastError: row?.last_error ?? null,
+    consecutiveFailures: row?.consecutive_failures ?? 0,
+    lastHttpStatus: row?.last_http_status ?? null,
+    lastDurationMs: row?.last_duration_ms ?? null,
+  }
+
+  const pushHistory: TransportHistory = {
+    configured: pushEnabled || wakeEnabled,
+    retired: !(pushEnabled || wakeEnabled),
+    lastAttemptAt: isoOrNull(row?.push_last_attempt_at),
+    lastSuccessAt: pushLastSuccessAt,
+    lastFailureAt: isoOrNull(row?.push_last_failure_at),
+    lastError: row?.push_last_error ?? null,
+    consecutiveFailures: row?.push_consecutive_failures ?? 0,
+    // Push delivery has no outbound HTTP attempt of its own.
+    lastHttpStatus: null,
+    lastDurationMs: null,
+  }
+
+  // The newest successful receipt from EITHER transport is the honest data
+  // timestamp; it says nothing about which transport is healthy today.
+  const successCandidates = [pullLastSuccessAt, pushLastSuccessAt].filter((v): v is string => v !== null)
+  const lastSuccessAt =
+    successCandidates.length === 0
+      ? null
+      : successCandidates.sort((a, b) => Date.parse(b) - Date.parse(a))[0]
+
   // A pull deployment is expected every RAYERN_SYNC_INTERVAL_MS; a push/wake
   // deployment is expected every RAYERN_SNAPSHOT_INTERVAL_MS (2h by default).
-  const expectedIntervalMs = pullEnabled ? config.rayern.intervalMs : config.rayern.snapshotIntervalMs
-  const freshnessWindowMs = pullEnabled ? config.rayern.intervalMs * 2.5 : config.rayern.snapshotStaleMs
+  const expectedIntervalMs = pullEnabled && !pushEnabled ? config.rayern.intervalMs : config.rayern.snapshotIntervalMs
+  const freshnessWindowMs =
+    pullEnabled && !pushEnabled ? config.rayern.intervalMs * 2.5 : config.rayern.snapshotStaleMs
   const stale =
     enabled &&
     (lastSuccessAt === null || Date.now() - new Date(lastSuccessAt).getTime() > freshnessWindowMs)
@@ -1243,26 +1457,35 @@ export async function getSyncStatus(): Promise<{
           ? 'push'
           : 'none'
 
+  const current: TransportHistory =
+    currentTransport === 'push' ? pushHistory : currentTransport === 'pull' ? pullHistory : pushHistory
+
   return {
     enabled,
     transport,
+    currentTransport,
     pullEnabled,
     pushEnabled,
     wakeEnabled,
     freshnessWindowMs,
     expectedIntervalMs,
-    lastAttemptAt: row?.last_attempt_at?.toISOString() ?? null,
+    // Everything below is scoped to the CURRENT transport. A retired pull
+    // attempt/failure can therefore never appear as the current push attempt
+    // or as a push failure count.
+    lastAttemptAt: current.lastAttemptAt,
     lastSuccessAt,
     lastSuccessTransport: row?.last_success_transport ?? null,
-    lastFailureAt: row?.last_failure_at?.toISOString() ?? null,
-    lastError: row?.last_error ?? null,
-    consecutiveFailures: row?.consecutive_failures ?? 0,
+    lastFailureAt: current.lastFailureAt,
+    lastError: currentTransport === 'none' ? null : current.lastError,
+    consecutiveFailures: currentTransport === 'none' ? 0 : current.consecutiveFailures,
     stale,
     running,
-    lastDurationMs: row?.last_duration_ms ?? null,
-    lastHttpStatus: row?.last_http_status ?? lastHttpStatus,
+    lastDurationMs: current.lastDurationMs,
+    lastHttpStatus: current.lastHttpStatus ?? (currentTransport === 'pull' ? lastHttpStatus : null),
     dataUpdatedAt,
     intervalMs: expectedIntervalMs,
     rateLimitedUntil: rateLimitedUntil > Date.now() ? new Date(rateLimitedUntil).toISOString() : null,
+    pullHistory,
+    pushHistory,
   }
 }

@@ -22,6 +22,8 @@ vi.mock('../services/rayern', () => ({
     logs: vi.fn(),
     syntheticMonitoring: vi.fn(),
     syncDiagnostics: vi.fn(),
+    sources: vi.fn(),
+    retrySource: vi.fn(),
   },
 }))
 
@@ -144,6 +146,21 @@ beforeEach(() => {
       note: 'Captured on the dashboard backend for outbound Rayern requests.',
     },
   } as SyncDiagnosticsResponse)
+  vi.mocked(rayernService.sources).mockResolvedValue({
+    sources: ['accounts', 'workspaces', 'billing', 'services', 'instrumentation', 'analytics'].map((source) => ({
+      source,
+      status: 'never_received' as const,
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      lastError: null,
+      consecutiveFailures: 0,
+      recordsWritten: 0,
+      lastSnapshotId: null,
+    })),
+    receipt: { snapshotId: null, status: null, generatedAt: null, receivedAt: null, error: null, sources: null },
+    meta: { freshnessWindowMs: 18_000_000, transport: 'none' as const, note: 'No snapshot received in this test.' },
+  })
   vi.mocked(rayernService.syntheticMonitoring).mockResolvedValue({
     synthetic: {
       available: false,

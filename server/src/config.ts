@@ -154,6 +154,13 @@ export const config = {
      * so the browser never talks to the scheduler directly.
      */
     schedulerStatusUrl: trimmed('SCHEDULER_STATUS_URL').replace(/\/$/, ''),
+    /**
+     * The legacy Render scheduler is retired; GitHub Actions owns the schedule.
+     * Its status endpoint is not queried unless this is explicitly re-enabled
+     * for a recovery deployment, so an old 503 is never reported as a current
+     * scheduler failure.
+     */
+    schedulerStatusEnabled: envBool('SCHEDULER_STATUS_ENABLED', false),
     schedulerStatusToken: process.env.SCHEDULER_STATUS_TOKEN ?? '',
     schedulerTimeoutMs: envFiniteNumber('SCHEDULER_STATUS_TIMEOUT_MS', 5_000, 500, 60_000),
     /** Per-trigger timeout (ms). Long enough to survive a Render Free cold start. */

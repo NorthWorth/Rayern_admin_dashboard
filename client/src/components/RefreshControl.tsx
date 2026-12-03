@@ -27,7 +27,7 @@ function reasonFor(status: number | undefined, retryAfterSec: number | undefined
  * Refreshes the current page's registered queries only (see usePageRefresh).
  */
 export function RefreshControl() {
-  const { runRefresh, busy, refreshing, lastSuccessAt, failures, total } = useRefreshContext()
+  const { runRefresh, busy, refreshing, lastSuccessAt, failures, sourceStates, total } = useRefreshContext()
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const failed = failures.length > 0
@@ -56,6 +56,13 @@ export function RefreshControl() {
       document.removeEventListener('keydown', onKey)
     }
   }, [open])
+
+  // Sources that settled successfully in this pass: shown explicitly so a
+  // partial failure is never read as a total one.
+  const updatedNames = useMemo(
+    () => sourceStates.filter((s) => !s.failed).map((s) => s.name),
+    [sourceStates],
+  )
 
   const retryHint = useMemo(() => {
     const secs = failures
@@ -135,8 +142,13 @@ export function RefreshControl() {
             {failures.map((f, i) => {
               const status = f.info?.status
               const reason = reasonFor(status, f.info?.retryAfterSec)
+              // Name the source when the page registered names; a bare count
+              // must never leave the user guessing which data is stale.
+              const name = sourceStates.filter((s) => s.failed)[i]?.name
               return (
                 <li key={i} className="text-xs text-ink-600">
+                  {name ? <span className="font-medium text-red-700">✗ {name}</span> : null}
+                  {name ? ' — ' : null}
                   <span className="font-medium text-ink-800">
                     {status ? `HTTP ${status}` : 'Request failed'}
                     {f.info?.code ? ` (${f.info.code})` : ''}
@@ -147,6 +159,11 @@ export function RefreshControl() {
               )
             })}
           </ul>
+          {updatedNames.length > 0 ? (
+            <p className="mt-2 border-t border-ink-200 pt-2 text-xs text-emerald-700">
+              ✓ Updated: {updatedNames.join(', ')}
+            </p>
+          ) : null}
           {retryHint !== null ? (
             <p className="mt-2 border-t border-ink-200 pt-2 text-xs text-ink-600">
               Another attempt may be appropriate in about {retryHint}s (at {clockTime(Date.now() + retryHint * 1000)}).

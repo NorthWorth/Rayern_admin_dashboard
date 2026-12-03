@@ -25,9 +25,10 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod'
 import { readInstrumentationBlocks, readCachedRayernLogs } from '../rayernSync'
 import { readAnalyticsBlocks, normalizeAnalytics } from '../analytics'
-import { getIngestionStatus } from '../rayernIngestion'
+import { getIngestionStatus, getSnapshotReceipt, getSourceBoard, retrySnapshotSource } from '../rayernIngestion'
 import { normalizeInstrumentation, normalizeSynthetic } from '../instrumentation'
 import { listSyncDiagnostics, MAX_SYNC_DIAGNOSTICS } from '../syncDiagnostics'
+import { recordAudit } from '../audit'
 
 export const rayernInternalRouter = Router()
 
@@ -75,6 +76,19 @@ rayernInternalRouter.get('/blocks', async (_req: Request, res: Response, next: N
 /** Match Rayern's documented retention exactly (7 days, 500 entries). */
 const LOG_STORE_MAX_ENTRIES = 500
 const LOG_RETENTION_DAYS = 7
+const LOG_RETENTION_MS = LOG_RETENTION_DAYS * 86_400_000
+
+/**
+ * The oldest instant the upstream log store can still contain.
+ *
+ * Retention is a hard property of the store: logs older than this were never
+ * retained and cannot be retrieved. Callers are never told "try again with a
+ * later date" as an error — the permitted window is computed here and applied
+ * before the cache is filtered.
+ */
+export function logRetentionStart(now = Date.now()): number {
+  return now - LOG_RETENTION_MS
+}
 
 const LogsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(LOG_STORE_MAX_ENTRIES).default(100),
@@ -83,15 +97,16 @@ const LogsQuery = z.object({
     .string()
     .regex(/^[A-Za-z][A-Za-z0-9_-]{0,15}$/, 'level must be a short alphanumeric token')
     .optional(),
+  // Only an unparseable value is rejected. A parseable but too-old value is
+  // accepted and answered from local persistence, because asking for a wider
+  // window is valid intent, not a malformed query.
   since: z
     .string()
     .max(40)
     .optional()
-    .refine((v) => v === undefined || v === '' || !Number.isNaN(Date.parse(v)), 'since must be an ISO date')
     .refine(
-      (v) =>
-        v === undefined || v === '' || Date.parse(v) >= Date.now() - LOG_RETENTION_DAYS * 86_400_000,
-      `since cannot be older than the ${LOG_RETENTION_DAYS}-day log retention window`,
+      (v) => v === undefined || v === '' || !Number.isNaN(Date.parse(v)),
+      'since must be a valid ISO date',
     ),
 })
 
@@ -146,8 +161,22 @@ rayernInternalRouter.get('/logs', async (req: Request, res: Response, next: Next
       return
     }
     const { limit, level } = parsed.data
-    const since = parsed.data.since ? parsed.data.since : undefined
-    const sinceMs = since ? Date.parse(since) : null
+    const requestedSince = parsed.data.since ? parsed.data.since : undefined
+    const requestedSinceMs =
+      requestedSince === undefined
+        ? null
+        : Number.isNaN(Date.parse(requestedSince))
+          ? null
+          : Date.parse(requestedSince)
+    // This endpoint reads LOCAL persistence, so an old start is not a provider
+    // request and must never be rejected: doing that turned an honest, bounded
+    // query into a 400 that marked unrelated sources as failed. The caller's
+    // window is honoured, and entries older than the upstream retention are
+    // labelled as local history rather than presented as still-retained logs.
+    const oldestAvailableMs = logRetentionStart()
+    const requestedBeyondRetention = requestedSinceMs !== null && requestedSinceMs < oldestAvailableMs
+    const since = requestedSinceMs === null ? undefined : new Date(requestedSinceMs).toISOString()
+    const filterFromMs = requestedSinceMs
 
     const cached = await readCachedRayernLogs()
     let rawEntries = Array.isArray(cached.entries) ? cached.entries : []
@@ -160,16 +189,22 @@ rayernInternalRouter.get('/logs', async (req: Request, res: Response, next: Next
         return typeof lv === 'string' && lv.toLowerCase() === wanted
       })
     }
-    if (sinceMs !== null) {
+    if (filterFromMs !== null) {
       rawEntries = rawEntries.filter((e) => {
         if (typeof e !== 'object' || e === null || Array.isArray(e)) return false
         const ts = parseLogTimestamp((e as Record<string, unknown>).at)
         // Entries without a parseable timestamp are kept (conservative).
-        return ts === null || ts >= sinceMs
+        return ts === null || ts >= filterFromMs
       })
     }
 
     const entries = rawEntries.slice(0, limit).map(sanitizeLogEntry).filter((e): e is LogEntry => e !== null)
+    // How many returned lines are older than the upstream retention window:
+    // those are this dashboard's local history, not retrievable upstream data.
+    const preRetentionEntries = entries.filter((entry) => {
+      const at = parseLogTimestamp(entry.at)
+      return at !== null && at < oldestAvailableMs
+    }).length
 
     res.json({
       entries,
@@ -179,7 +214,18 @@ rayernInternalRouter.get('/logs', async (req: Request, res: Response, next: Next
         fetchedAt: cached.fetchedAt ?? cached.updatedAt ?? new Date().toISOString(),
         cachedAt: cached.updatedAt,
         level: level ?? null,
+        /** The effective window actually applied (always >= the boundary). */
         since: since ?? null,
+        requestedSince: requestedSince ?? null,
+        /** True when the requested start predates the provider's retention. */
+        requestedBeyondRetention,
+        /** Nothing before this instant exists in the upstream store. */
+        oldestAvailableAt: new Date(oldestAvailableMs).toISOString(),
+        /**
+         * Returned entries older than the upstream retention window. They come
+         * from this dashboard's local cache; ones never cached are gone.
+         */
+        preRetentionEntries,
         limit,
         /** The upstream store is bounded and non-durable — never an archive. */
         retentionDays: LOG_RETENTION_DAYS,
@@ -189,7 +235,10 @@ rayernInternalRouter.get('/logs', async (req: Request, res: Response, next: Next
         note:
           cached.updatedAt === null
             ? `No cached Rayern logs are stored yet. Logs are refreshed by scheduled/background Rayern sync, not by ordinary dashboard Update. The upstream store keeps at most ${LOG_STORE_MAX_ENTRIES} entries over the last ${LOG_RETENTION_DAYS} days.`
-            : `Cached locally from the last scheduled Rayern refresh (${cached.updatedAt}). Ordinary dashboard Update does not contact Rayern. The upstream store keeps at most ${LOG_STORE_MAX_ENTRIES} entries over the last ${LOG_RETENTION_DAYS} days.`,
+            : `Cached locally from the last scheduled Rayern refresh (${cached.updatedAt}). Ordinary dashboard Update does not contact Rayern. The upstream store keeps at most ${LOG_STORE_MAX_ENTRIES} entries over the last ${LOG_RETENTION_DAYS} days.` +
+              (requestedBeyondRetention
+                ? ' The requested start predates that retention window: matching lines can only come from this dashboard’s local cache, and anything never cached is permanently unavailable.'
+                : ''),
       },
     })
   } catch (err) {
@@ -286,8 +335,57 @@ rayernInternalRouter.get('/sync-diagnostics', async (req: Request, res: Response
 
 rayernInternalRouter.get('/snapshot-status', async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const status = await getIngestionStatus()
-    res.json({ snapshotStatus: status, fetchedAt: new Date().toISOString() })
+    const [status, receipt] = await Promise.all([getIngestionStatus(), getSnapshotReceipt()])
+    res.json({ snapshotStatus: status, receipt, fetchedAt: new Date().toISOString() })
+  } catch (err) {
+    next(err)
+  }
+})
+
+/* --------------------------- GET /sources -------------------------------- */
+
+/**
+ * Independent refresh status for every snapshot data source.
+ *
+ * Receipt/persistence are dashboard-measured facts. Generation and delivery
+ * are Rayern-side stages the dashboard cannot verify; the response says so
+ * rather than inferring them from a successful receipt.
+ */
+rayernInternalRouter.get('/sources', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const board = await getSourceBoard()
+    res.json({
+      ...board,
+      meta: {
+        ...board.meta,
+        fetchedAt: new Date().toISOString(),
+      },
+    })
+  } catch (err) {
+    next(err)
+  }
+})
+
+/* --------------------- POST /sources/:source/retry ------------------------ */
+
+/**
+ * Retries exactly one data source from the latest stored snapshot. Other
+ * sources are neither refreshed nor invalidated, and no freshness timestamp
+ * for the integration is advanced.
+ */
+rayernInternalRouter.post('/sources/:source/retry', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const source = req.params.source
+    const result = await retrySnapshotSource(source)
+    const actor = req.admin?.email ?? 'dashboard-admin'
+    await recordAudit(actor, 'admin', result.ok ? 'rayern.source.retried' : 'rayern.source.retry_failed', source, {
+      records: String(result.records),
+      ...(result.error ? { error: result.error } : {}),
+    })
+    const board = await getSourceBoard()
+    // 200 either way: the request was processed, and `ok` carries the source
+    // outcome. An HTTP error would hide the sanitized reason from the UI.
+    res.json({ ...result, board })
   } catch (err) {
     next(err)
   }

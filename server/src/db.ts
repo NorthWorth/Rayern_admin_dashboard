@@ -127,6 +127,63 @@ export async function withTransaction<T>(fn: (tx: SqlExecutor) => Promise<T>): P
 
 let initialized = false
 
+/**
+ * Optional monitoring measurements must be nullable in every environment.
+ *
+ * Rayern reports `uptimePct30d: null` when monitoring history is insufficient
+ * (and `latencyMsP50`/`latencyMsP95: null` when there are no samples). Those
+ * NULLs are meaningful — "not measured" is NOT 0% uptime or 0ms latency — so
+ * the column contract accepts them and the API/UI preserve the distinction.
+ *
+ * This runs as an isolated, introspecting migration rather than a blind ALTER:
+ *  - a database created before the column was nullable is repaired on boot;
+ *  - a database that still rejects NULL (because this migration could not run
+ *    yet) is detected rather than assumed;
+ *  - existing rows are never rewritten, so measured values (including a real
+ *    0) are left exactly as stored;
+ *  - a failure is reported but does not abort the remaining schema setup.
+ */
+export async function ensureServiceHealthMetricsNullable(): Promise<{
+  ok: boolean
+  repaired: string[]
+  errors: string[]
+}> {
+  const repaired: string[] = []
+  const errors: string[] = []
+  const columns = ['uptime_pct_30d', 'latency_p50', 'latency_p95']
+  try {
+    const rows = await query<{ column_name: string; is_nullable: string }>(
+      `SELECT column_name, is_nullable
+       FROM information_schema.columns
+       WHERE table_schema = current_schema()
+         AND table_name = 'service_health'
+         AND column_name = ANY($1)`,
+      [columns],
+    )
+    for (const column of columns) {
+      const info = rows.find((r) => r.column_name === column)
+      if (!info) continue
+      if (info.is_nullable === 'YES') continue
+      await query(`ALTER TABLE service_health ALTER COLUMN ${column} DROP NOT NULL`)
+      await query(`ALTER TABLE service_health ALTER COLUMN ${column} DROP DEFAULT`)
+      repaired.push(column)
+      console.log(`[dashboard-api] migration: service_health.${column} is now nullable (was NOT NULL)`)
+    }
+    // Enforce the valid range for NEW rows without rewriting or rejecting
+    // pre-existing production data (`NOT VALID` skips the historical scan).
+    await query(`ALTER TABLE service_health DROP CONSTRAINT IF EXISTS service_health_uptime_pct_30d_range`)
+    await query(
+      `ALTER TABLE service_health ADD CONSTRAINT service_health_uptime_pct_30d_range
+         CHECK (uptime_pct_30d IS NULL OR (uptime_pct_30d >= 0 AND uptime_pct_30d <= 100)) NOT VALID`,
+    )
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    errors.push(message)
+    console.error(`[dashboard-api] migration failed (service_health nullable metrics): ${message}`)
+  }
+  return { ok: errors.length === 0, repaired, errors }
+}
+
 export async function initDb(): Promise<void> {
   if (initialized) return
   initialized = true
@@ -274,6 +331,10 @@ export async function initDb(): Promise<void> {
       last_incident_at TIMESTAMPTZ,
       PRIMARY KEY (service, kind)
     )`)
+  // Repair pre-existing databases immediately, before anything writes a
+  // snapshot: an environment created with NOT NULL columns would otherwise
+  // reject a valid snapshot carrying an unmeasured uptime value.
+  await ensureServiceHealthMetricsNullable()
 
   await query(`CREATE TABLE IF NOT EXISTS request_log (
       id          BIGSERIAL PRIMARY KEY,
@@ -374,20 +435,40 @@ export async function initDb(): Promise<void> {
       reached_application BOOLEAN
     )`)
   await query(`CREATE INDEX IF NOT EXISTS idx_rayern_sync_diagnostics_time ON rayern_sync_diagnostics (occurred_at DESC)`)
-  await query(`ALTER TABLE service_health ALTER COLUMN uptime_pct_30d DROP NOT NULL`)
-  await query(`ALTER TABLE service_health ALTER COLUMN uptime_pct_30d DROP DEFAULT`)
-  // Rayern emits null latency when telemetry has no samples; a NOT NULL column
-  // rejected the whole snapshot, so an unavailable measurement is stored as null.
-  await query(`ALTER TABLE service_health ALTER COLUMN latency_p50 DROP NOT NULL`)
-  await query(`ALTER TABLE service_health ALTER COLUMN latency_p50 DROP DEFAULT`)
-  await query(`ALTER TABLE service_health ALTER COLUMN latency_p95 DROP NOT NULL`)
-  await query(`ALTER TABLE service_health ALTER COLUMN latency_p95 DROP DEFAULT`)
+  // Re-checked after the rest of the schema work: the earlier call can only
+  // run once the table exists, and a repaired database must be verified again
+  // after any concurrent migration changes.
+  await ensureServiceHealthMetricsNullable()
   await query(`ALTER TABLE rayern_sync_diagnostics ADD COLUMN IF NOT EXISTS final_url TEXT`)
   await query(`ALTER TABLE rayern_sync_diagnostics ADD COLUMN IF NOT EXISTS request_started_at TIMESTAMPTZ`)
   await query(`ALTER TABLE rayern_sync_diagnostics ADD COLUMN IF NOT EXISTS reached_application BOOLEAN`)
   await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS last_duration_ms INTEGER`)
   await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS last_http_status INTEGER`)
   await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS last_success_transport TEXT CHECK (last_success_transport IN ('pull','push'))`)
+  // ----------------------------------------------------------------
+  // Transport-scoped sync bookkeeping.
+  //
+  // The legacy columns above belong to the PULL worker. Push receipts keep
+  // their own attempt/failure counters so a retired pull process can never be
+  // reported as the current transport's last attempt or failure count. The
+  // pull history is preserved (never deleted) and surfaced separately as
+  // historical evidence.
+  // ----------------------------------------------------------------
+  await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS pull_last_success_at TIMESTAMPTZ`)
+  await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS push_last_attempt_at TIMESTAMPTZ`)
+  await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS push_last_success_at TIMESTAMPTZ`)
+  await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS push_last_failure_at TIMESTAMPTZ`)
+  await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS push_last_error TEXT`)
+  await query(`ALTER TABLE sync_status ADD COLUMN IF NOT EXISTS push_consecutive_failures INTEGER NOT NULL DEFAULT 0`)
+  // Deploy-time backfill: a deployment that has already received a push has
+  // proof of a successful push receipt. Its pull counters are NOT copied —
+  // they describe a different, retired transport.
+  await query(`UPDATE sync_status
+               SET push_last_success_at = last_success_at,
+                   push_last_attempt_at = last_success_at
+               WHERE last_success_transport = 'push'
+                 AND last_success_at IS NOT NULL
+                 AND push_last_success_at IS NULL`)
   await query(`ALTER TABLE slow_operations ADD COLUMN IF NOT EXISTS avg_ms NUMERIC NOT NULL DEFAULT 0`)
   await query(`ALTER TABLE slow_operations ADD COLUMN IF NOT EXISTS p99 NUMERIC NOT NULL DEFAULT 0`)
 
@@ -412,6 +493,28 @@ export async function initDb(): Promise<void> {
       generated_at  TEXT
     )`)
   await query(`CREATE INDEX IF NOT EXISTS idx_rayern_snapshots_received ON rayern_snapshots (received_at DESC)`)
+  // Per-source persistence outcomes for this snapshot: which sections were
+  // written, which kept their last-known-good value, and why. `partial` is a
+  // real state: the receipt was valid and some sources persisted, but not all.
+  await query(`ALTER TABLE rayern_snapshots ADD COLUMN IF NOT EXISTS sources JSONB`)
+  await query(`ALTER TABLE rayern_snapshots DROP CONSTRAINT IF EXISTS rayern_snapshots_status_check`)
+  await query(`ALTER TABLE rayern_snapshots ADD CONSTRAINT rayern_snapshots_status_check
+               CHECK (status IN ('success','failed','partial'))`)
+
+  // Independent refresh state per snapshot data source. Each source owns its
+  // own attempt/success/failure timestamps, sanitized error and counter, so a
+  // failure in one never rolls back or invalidates another.
+  await query(`CREATE TABLE IF NOT EXISTS rayern_source_status (
+      source               TEXT PRIMARY KEY,
+      last_attempt_at      TIMESTAMPTZ,
+      last_success_at      TIMESTAMPTZ,
+      last_failure_at      TIMESTAMPTZ,
+      last_error           TEXT,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      records_written      INTEGER NOT NULL DEFAULT 0,
+      last_snapshot_id     TEXT,
+      updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
 
   await query(`CREATE TABLE IF NOT EXISTS rayern_ingestion_status (
       id                    INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),

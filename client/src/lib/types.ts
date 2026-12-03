@@ -160,10 +160,11 @@ export interface ServiceHealth {
 }
 
 export interface LatencyPercentiles {
-  p50: number
-  p90: number
-  p95: number
-  p99: number
+  /** null = no requests in the window, so there is nothing to measure. */
+  p50: number | null
+  p90: number | null
+  p95: number | null
+  p99: number | null
 }
 
 export interface SystemOverview {
@@ -180,6 +181,17 @@ export interface SystemOverview {
    * pushes them here; an optional pull worker remains as a legacy fallback.
    */
   sync: RayernSyncStatus
+
+  /**
+   * Who is expected to trigger snapshots. The dashboard has no verified
+   * connection to GitHub Actions, so it reports that as unmeasured.
+   */
+  scheduling?: {
+    triggerOwner: string
+    connected: boolean
+    verified: boolean
+    note: string
+  }
 }
 
 /**
@@ -188,11 +200,25 @@ export interface SystemOverview {
  * A newer successful attempt supersedes an older one, whichever transport it
  * came on.
  */
+/** One transport's own execution history (retired transports are historical). */
+export interface RayernTransportHistory {
+  configured: boolean
+  retired: boolean
+  lastAttemptAt: string | null
+  lastSuccessAt: string | null
+  lastFailureAt: string | null
+  lastError: string | null
+  consecutiveFailures: number
+  lastHttpStatus: number | null
+  lastDurationMs: number | null
+}
+
 export interface RayernSyncStatus {
   enabled: boolean
   status: HealthStatus
   lastSuccessAt: string | null
   lastSuccessTransport?: 'pull' | 'push' | null
+  /** Top-level attempt/failure fields describe ONLY the current transport. */
   lastAttemptAt: string | null
   lastFailureAt: string | null
   lastError: string | null
@@ -201,6 +227,10 @@ export interface RayernSyncStatus {
   running: boolean
   /** Which transports are configured (push ingestion, pull worker, wake endpoint). */
   transport?: 'push' | 'pull' | 'both' | 'none'
+  /** Which transport the attempt/failure fields above describe. */
+  currentTransport?: 'push' | 'pull' | 'none'
+  /** What the status is (and is not) based on. */
+  evidence?: string
   pullEnabled?: boolean
   pushEnabled?: boolean
   wakeEnabled?: boolean
@@ -210,6 +240,44 @@ export interface RayernSyncStatus {
   lastHttpStatus?: number | null
   dataUpdatedAt?: string | null
   rateLimitedUntil?: string | null
+  /** Preserved history, never part of the current health calculation. */
+  pullHistory?: RayernTransportHistory
+  pushHistory?: RayernTransportHistory
+}
+
+/** Independent refresh state of one snapshot data source. */
+export type RayernSourceRuntimeStatus = 'updated' | 'failed' | 'stale' | 'never_received'
+
+export interface RayernSourceStatus {
+  source: string
+  status: RayernSourceRuntimeStatus
+  lastAttemptAt: string | null
+  lastSuccessAt: string | null
+  lastFailureAt: string | null
+  lastError: string | null
+  consecutiveFailures: number
+  recordsWritten: number
+  lastSnapshotId: string | null
+}
+
+export interface RayernSnapshotReceipt {
+  snapshotId: string | null
+  status: 'success' | 'partial' | 'failed' | null
+  generatedAt: string | null
+  receivedAt: string | null
+  error: string | null
+  sources: Record<string, { ok: boolean; records: number; error: string | null }> | null
+}
+
+export interface RayernSourcesResponse {
+  sources: RayernSourceStatus[]
+  receipt: RayernSnapshotReceipt
+  meta: {
+    freshnessWindowMs: number
+    transport: 'push' | 'pull' | 'none'
+    note: string
+    fetchedAt?: string
+  }
 }
 
 /**
@@ -220,6 +288,8 @@ export interface RayernSyncStatus {
 export interface SchedulerStatusResponse {
   configured: boolean
   reachable: boolean
+  /** True when this is the retired scheduler: history only, never current. */
+  retired?: boolean
   reason: string | null
   checkedAt: string
   status: {
@@ -963,7 +1033,16 @@ export interface RayernLogMeta {
   requestId: string | null
   fetchedAt: string
   level: string | null
+  /** Effective window actually applied by the backend (>= retention start). */
   since: string | null
+  /** What the caller asked for, preserved for transparency. */
+  requestedSince?: string | null
+  /** True when the requested start predates the provider's retention window. */
+  requestedBeyondRetention?: boolean
+  /** Nothing before this instant exists in the upstream store. */
+  oldestAvailableAt?: string | null
+  /** Returned entries older than retention, served from local persistence. */
+  preRetentionEntries?: number
   limit: number
   retentionDays: number
   maxEntries: number
