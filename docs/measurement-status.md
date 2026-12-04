@@ -221,7 +221,7 @@ persist and that an unknown type is rejected instead of stored.
 
 ## 9. Module adoption (`moduleAdoption`)
 
-**Status: Implemented for seven modules; Follow-ups blocked (technical).**
+**Status: Implemented for eight modules, including Follow-ups (persisted).**
 
 | Module | Authoritative source | Usage = | Available |
 | --- | --- | --- | --- |
@@ -232,7 +232,7 @@ persist and that an unknown type is rejected instead of stored.
 | Deliverables & reviews | `deliverables.owner` | ≥1 stored deliverable record | Yes |
 | Meetings | `meetings.owner` | ≥1 stored meeting record | Yes |
 | Notifications | `notifications.user` | ≥1 delivered notification | Yes |
-| Follow-ups | — | — | **No — see §10** |
+| Follow-ups | `followups.owner` | ≥1 stored follow-up record | Yes |
 
 - **Calculation / denominator.** `workspacesUsing / eligibleWorkspaces` where
   `eligibleWorkspaces = Workspace.countDocuments({})` — the **same** denominator
@@ -248,13 +248,11 @@ persist and that an unknown type is rejected instead of stored.
 - **Attribution.** Owner-derived. Rayern creates one workspace per signup, so
   this is exact for single-workspace owners (the normal case). Multi-workspace
   owners are reported separately as ambiguous in the workspace-adoption block.
-- **Dependencies.** None for the seven; Follow-ups needs a product decision
-  (§10).
+- **Dependencies.** None for any module.
 
-## 10. Follow-up adoption — blocked, with the exact missing contract
+## 10. Follow-up adoption — implemented
 
-**Status: Blocked (technical). No persisted follow-up source exists.
-Awaiting product approval of the persistence change below.**
+**Status: Implemented. Persisted `FollowUp` records in Rayern; aggregate only.**
 
 Findings from the Rayern codebase:
 
@@ -392,27 +390,32 @@ any recorded event.
 
 | Event | Weight | Daily cap | Rationale |
 | --- | --- | --- | --- |
-| `user.logged_in` | 1 | 1 | Passive; alone it must never qualify a day |
-| `client.created` | 5 | 5 | Core product outcome |
-| `project.created` | 5 | 5 | Core product outcome |
-| `project.completed` | 5 | 3 | Delivered outcome |
+| `user.logged_in` | 0.1 | 1 | Passive; alone it must never qualify a day |
+| `user.section_viewed` | 0.1 | 5 | Passive section view |
+| `subscription.activated` | 2 | 1 | Commercial action |
 | `task.created` | 2 | 10 | Supporting work |
-| `task.completed` | 3 | 10 | Real progress |
-| `lead.created` | 3 | 10 | Pipeline work |
 | `meeting.created` | 2 | 5 | Planning |
-| `meeting.completed` | 4 | 5 | Customer-facing work |
 | `document.uploaded` | 2 | 5 | Supporting work |
+| `lead.created` | 3 | 10 | Pipeline work |
 | `deliverable.created` | 3 | 5 | Deliverable work |
-| `deliverable.submitted` | 4 | 5 | Review workflow |
-| `subscription.activated` | 5 | 1 | Commercial action |
+| `task.completed` | 3 | 10 | Real progress |
+| `meeting.completed` | 3 | 5 | Customer-facing work |
+| `deliverable.submitted` | 3 | 5 | Review workflow |
+| `client.created` | 4 | 5 | Core product outcome |
+| `project.created` | 4 | 5 | Core product outcome |
+| `project.completed` | 4 | 3 | Delivered outcome |
+| `followup.created` | 1 | 10 | Follow-up creation (provisional) |
+| `followup.completed` | 3 | 10 | Follow-up completion (provisional) |
+| `followup.rescheduled` | 0.5 | 10 | Follow-up reschedule (provisional) |
+| `followup.cancelled` | 0 | 5 | Recorded, no engagement weight |
 | `user.registered`, `user.signup_intent`, `user.onboarding_completed`, `user.first_*` | 0 | — | Activation/funnel events are not recurring engagement |
 
-Default cap for an unlisted type: 5. **Daily threshold: 5 points** — one
-client/project creation qualifies a day; a login cannot.
+Default cap for an unlisted type: 5. **Daily threshold: 10 points** — a single
+low-weight action never qualifies a day; a login cannot.
 
 ### 15.3 Qualification rules
 
-- **DAU** — unique users whose score on the current UTC day ≥ 5.
+- **DAU** — unique users whose score on the current UTC day ≥ 10.
 - **WAU** — unique users qualifying on **at least 3 days** in the current
   **Monday–Sunday** UTC week.
 - **MAU** — unique users qualifying on **at least 15 days** in the current
@@ -482,7 +485,7 @@ history; and the existing general-activity DAU/WAU/MAU are unchanged.
 | Qualified engagement (weighted DAU/WAU/MAU + bands) | Implemented, verified | **Product approval** of weights, threshold and band rules (§15) |
 | Activity instrumentation | Implemented (+2 event types) | Observation time |
 | Module adoption (7) | Implemented, verified | — |
-| Follow-up adoption | Blocked | **Persistence + product approval** (§10) |
+| Follow-up adoption | Implemented | Aggregate only; no customer content |
 | Endpoint health | Blocked by configuration | `OTEL_ENABLED=true` + samples |
 | Synthetic monitoring | Blocked by configuration | An external probe schedule |
 | Snapshot scheduling | Implemented (GitHub Actions only) | Workflow status intentionally not integrated |
