@@ -47,7 +47,7 @@ import rayernAdminRoutes from './routes/rayernAdmin'
 import rayernInternalRoutes from './routes/rayernInternal'
 import rayernPushRoutes from './routes/rayernPush'
 import { metricsRouter, METRICS_EXEMPT_PATHS } from './routes/metrics'
-import { startSyncWorker, startWakeupWorker } from './rayernSync'
+import { startSyncWorker } from './rayernSync'
 import { initTelemetry, telemetryMiddleware } from './telemetry'
 import { correlationMiddleware } from './requestContext'
 
@@ -222,15 +222,16 @@ async function start(): Promise<void> {
     console.log(`[dashboard-api] listening on port ${config.port} (db: ${isDbReady() ? 'ready' : 'degraded'})`)
   })
 
-  // Dashboard-side background worker that pulls approved aggregates from the
-  // Rayern API. Rayern never pushes, never waits, and never depends on us.
+  // This dashboard owns NO snapshot schedule. Scheduled triggering belongs to
+  // the GitHub Actions workflow in the Rayern repository, which wakes Rayern and
+  // has Rayern push its snapshot to the ingestion endpoint below. The only
+  // background worker here is the explicitly opt-in legacy pull fallback.
   if (isDbReady()) {
-    if (config.rayern.wakeupEndpoint) {
-      console.log('[dashboard-sync] wake/push scheduler selected (RAYERN_WAKEUP_ENDPOINT configured)')
-      startWakeupWorker()
+    if (config.rayern.pullFallbackEnabled || rayernSyncEnabled()) {
+      console.log('[dashboard-sync] legacy pull-sync fallback enabled')
+      startSyncWorker()
     } else {
-      console.log('[dashboard-sync] RAYERN_WAKEUP_ENDPOINT not configured — using legacy pull-sync fallback')
-      if (config.rayern.pullFallbackEnabled || rayernSyncEnabled()) startSyncWorker()
+      console.log('[dashboard-sync] push ingestion awaiting snapshots — no dashboard-side scheduler is running')
     }
   }
 }

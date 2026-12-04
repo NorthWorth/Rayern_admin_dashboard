@@ -227,7 +227,7 @@ export interface RayernSyncStatus {
   consecutiveFailures: number
   stale: boolean
   running: boolean
-  /** Which transports are configured (push ingestion, pull worker, wake endpoint). */
+  /** Which transports are configured (push ingestion, legacy pull worker). */
   transport?: 'push' | 'pull' | 'both' | 'none'
   /** Which transport the attempt/failure fields above describe. */
   currentTransport?: 'push' | 'pull' | 'none'
@@ -235,7 +235,6 @@ export interface RayernSyncStatus {
   evidence?: string
   pullEnabled?: boolean
   pushEnabled?: boolean
-  wakeEnabled?: boolean
   /** Expected cadence and the window after which data counts as stale. */
   expectedIntervalMs?: number
   freshnessWindowMs?: number
@@ -280,48 +279,6 @@ export interface RayernSourcesResponse {
     note: string
     fetchedAt?: string
   }
-}
-
-/**
- * Read-only status of the independent scheduler service, proxied by the
- * dashboard backend. `configured`/`reachable` are distinct so an unconfigured
- * scheduler is never presented as healthy.
- */
-export interface SchedulerStatusResponse {
-  configured: boolean
-  reachable: boolean
-  /** True when this is the retired scheduler: history only, never current. */
-  retired?: boolean
-  reason: string | null
-  checkedAt: string
-  status: {
-    state: string | null
-    running: boolean
-    intervalMs: number | null
-    lastScheduledExecutionAt: string | null
-    lastAttemptAt: string | null
-    lastSuccessAt: string | null
-    lastFailureAt: string | null
-    lastOutcome: string | null
-    nextScheduledAt: string | null
-    consecutiveFailures: number | null
-    lastHttpStatus: number | null
-    lastErrorCategory: string | null
-    edgeChallenge: boolean
-    reachedApplication: boolean | null
-    history: Array<{
-      id: string | null
-      trigger: string | null
-      startedAt: string | null
-      finishedAt: string | null
-      outcome: string | null
-      category: string | null
-      httpStatus: number | null
-      attempts: number | null
-      reachedApplication: boolean | null
-      message: string | null
-    }>
-  } | null
 }
 
 export interface RecentFailure {

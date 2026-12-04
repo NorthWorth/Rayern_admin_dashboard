@@ -27,7 +27,6 @@ import type {
   RayernSourceStatus,
   RayernSourcesResponse,
   RayernSyncStatus,
-  SchedulerStatusResponse,
   SyntheticMonitoringBlock,
 } from '../lib/types'
 
@@ -43,12 +42,10 @@ export function SystemPage() {
   const syntheticQ = useQuery(() => rayernService.syntheticMonitoring())
   // Independent per-source refresh state (attempt/success/failure per source).
   const sourcesQ = useQuery(() => rayernService.sources())
-  // Independent scheduler status, proxied server-side (no browser credential).
-  const schedulerQ = useQuery(() => systemService.scheduler())
   // Named sources let the refresh control say WHICH data failed or updated.
   usePageRefresh(
-    [q, blocksQ, syntheticQ, sourcesQ, schedulerQ],
-    ['System overview', 'Rayern metric blocks', 'Synthetic monitoring', 'Snapshot data sources', 'Scheduler status'],
+    [q, blocksQ, syntheticQ, sourcesQ],
+    ['System overview', 'Rayern metric blocks', 'Synthetic monitoring', 'Snapshot data sources'],
   )
 
   return (
@@ -80,13 +77,6 @@ export function SystemPage() {
         loading={sourcesQ.loading}
         error={sourcesQ.error}
         onRetry={sourcesQ.refetch}
-      />
-
-      <SchedulerCard
-        data={schedulerQ.data ?? undefined}
-        loading={schedulerQ.loading}
-        error={schedulerQ.error}
-        onRetry={schedulerQ.refetch}
       />
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
@@ -390,8 +380,8 @@ function SyntheticCard({
               </span>
             </div>
             <p className="text-xs leading-relaxed text-ink-500">
-              {note ?? 'Results come from an external scheduler running the probe script — the dashboard only displays what it recorded.'}{' '}
-              Until that scheduler is configured and verified, these checks are not continuous monitoring, and no historical
+              {note ?? 'Results come from the synthetic probe script, which must be run by a scheduler outside this dashboard — the dashboard only displays what it recorded.'}{' '}
+              Until that external run is configured and verified, these checks are not continuous monitoring, and no historical
               uptime percentage is claimed.
             </p>
           </>
@@ -402,8 +392,9 @@ function SyntheticCard({
 }
 
 /**
- * Current synchronization state only. The scheduled trigger is described once,
- * on the scheduler card below — repeating it here duplicated the same notice.
+ * Current synchronization state only. Scheduled triggering belongs to the
+ * GitHub Actions workflow in the Rayern repository; this dashboard describes
+ * what it receives and persists, never a schedule it owns.
  */
 function SyncStatusCard({
   sync,
@@ -438,9 +429,9 @@ function SyncStatusCard({
           <p className="text-sm text-ink-500">Sync status unavailable.</p>
         ) : !sync.enabled ? (
           <p className="text-sm text-ink-500">
-            No snapshot transport is configured. Set <code className="rounded bg-ink-100 px-1 text-xs">RAYERN_SNAPSHOT_TOKEN</code> to accept
-            pushed snapshots and <code className="ml-1 rounded bg-ink-100 px-1 text-xs">RAYERN_WAKEUP_ENDPOINT</code> so the external scheduler can
-            wake Rayern.
+            No snapshot transport is configured. Set <code className="rounded bg-ink-100 px-1 text-xs">RAYERN_SNAPSHOT_TOKEN</code> so Rayern can
+            push its snapshots here. Scheduled triggering is owned by the GitHub Actions workflow in the Rayern repository; this dashboard holds
+            no schedule.
           </p>
         ) : (
           <div className="space-y-3">
@@ -666,161 +657,3 @@ function SnapshotSourcesCard({
   )
 }
 
-/**
- * Independent scheduler status.
- *
- * The scheduler is a separate service: it wakes Rayern on a fixed cadence and
- * owns its own execution history. `configured` / `reachable` / `status` are
- * three distinct states, so an absent scheduler is never shown as healthy.
- * An edge challenge is called out explicitly — it is not a successful wake.
- */
-function SchedulerCard({
-  data,
-  loading,
-  error,
-  onRetry,
-}: {
-  data: SchedulerStatusResponse | undefined
-  loading: boolean
-  error: string | null
-  onRetry: () => void
-}) {
-  const status = data?.status ?? null
-  const retired = data?.retired === true
-  // A retired scheduler is history, not a current failure: its old HTTP 503
-  // must never colour this page red or feed the overall status.
-  const stateTone =
-    retired
-      ? 'neutral'
-      : !data || !data.configured || !data.reachable
-        ? 'amber'
-        : status?.edgeChallenge
-          ? 'red'
-          : status?.state === 'ok'
-            ? 'green'
-            : status?.state === 'failing'
-              ? 'red'
-              : 'amber'
-
-  return (
-    <Card>
-      <CardHeader
-        title="Snapshot scheduler"
-        subtitle="Independent service that wakes Rayern every interval; it stores no customer data and generates no snapshots itself"
-        actions={
-          retired ? (
-            <StatusBadge tone="neutral">Retired</StatusBadge>
-          ) : data?.configured ? (
-            <StatusBadge tone={stateTone}>{titleCase(status?.state ?? (data.reachable ? 'unknown' : 'unreachable'))}</StatusBadge>
-          ) : (
-            <StatusBadge tone="amber">Not configured</StatusBadge>
-          )
-        }
-      />
-      <CardBody>
-        {loading ? (
-          <LoadingBlock rows={2} />
-        ) : error ? (
-          <ErrorState message={error} onRetry={onRetry} />
-        ) : retired ? (
-          <p className="text-sm leading-relaxed text-ink-600">
-            {data?.reason}
-          </p>
-        ) : !data || !data.configured ? (
-          <p className="text-sm text-ink-500">
-            {data?.reason ?? 'The external scheduler is not configured for this deployment.'} The dashboard cannot confirm the
-            wake schedule; snapshot freshness above remains the authoritative signal.
-          </p>
-        ) : !data.reachable || !status ? (
-          <p className="text-sm text-amber-700">{data.reason ?? 'Scheduler status is unavailable.'}</p>
-        ) : (
-          <div className="space-y-4">
-            {status.edgeChallenge ? (
-              <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
-                The scheduler is paused: Rayern's edge answered the wake request with a browser human-verification challenge.
-                That is not a successful wake and cannot be solved by a server. Resolve it with the hosting provider, then
-                restart the scheduler.
-              </p>
-            ) : null}
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Cadence</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">
-                  {status.intervalMs ? `${Math.round(status.intervalMs / 60_000)}m` : '—'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Last attempt</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">{status.lastAttemptAt ? timeAgo(status.lastAttemptAt) : 'never'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Last success</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">{status.lastSuccessAt ? timeAgo(status.lastSuccessAt) : 'never'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Next scheduled</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">
-                  {status.nextScheduledAt ? formatDateTime(status.nextScheduledAt) : 'paused'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Last outcome</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">
-                  {status.lastOutcome ? titleCase(status.lastOutcome) : '—'}
-                  {status.lastHttpStatus !== null ? ` · HTTP ${status.lastHttpStatus}` : ''}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Consecutive failures</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">{status.consecutiveFailures ?? 0}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Last error category</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">{status.lastErrorCategory ?? '—'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-ink-400">Reached Rayern app</dt>
-                <dd className="mt-0.5 font-medium text-ink-800">
-                  {status.reachedApplication === null ? 'unknown' : status.reachedApplication ? 'yes' : 'no'}
-                </dd>
-              </div>
-            </dl>
-
-            {status.history.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-ink-200 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
-                      <th scope="col" className="px-2 py-2">Started</th>
-                      <th scope="col" className="px-2 py-2">Trigger</th>
-                      <th scope="col" className="px-2 py-2">Outcome</th>
-                      <th scope="col" className="px-2 py-2">HTTP</th>
-                      <th scope="col" className="px-2 py-2">Attempts</th>
-                      <th scope="col" className="px-2 py-2">Detail</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {status.history.slice(0, 6).map((entry, index) => (
-                      <tr key={entry.id ?? index} className="border-b border-ink-100 last:border-0">
-                        <td className="whitespace-nowrap px-2 py-2 text-ink-600">
-                          {entry.startedAt ? formatDateTime(entry.startedAt) : '—'}
-                        </td>
-                        <td className="px-2 py-2 text-ink-700">{entry.trigger ?? '—'}</td>
-                        <td className="px-2 py-2 font-medium text-ink-800">{entry.outcome ?? '—'}</td>
-                        <td className="px-2 py-2 text-ink-700">{entry.httpStatus ?? '—'}</td>
-                        <td className="px-2 py-2 text-ink-700">{entry.attempts ?? '—'}</td>
-                        <td className="max-w-[22rem] truncate px-2 py-2 text-xs text-ink-600" title={entry.message ?? ''}>
-                          {entry.message ?? '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-          </div>
-        )}
-      </CardBody>
-    </Card>
-  )
-}

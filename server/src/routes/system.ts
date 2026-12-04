@@ -270,7 +270,7 @@ router.get('/overview', async (_req, res, next) => {
       ? {
           status: 'unknown',
           reason:
-            'No snapshot transport is configured (set RAYERN_SNAPSHOT_TOKEN for push, and RAYERN_WAKEUP_ENDPOINT for the external scheduler)',
+            'No snapshot transport is configured (set RAYERN_SNAPSHOT_TOKEN so Rayern can push its snapshot)',
         }
       : sync.lastSuccessAt === null && sync.lastAttemptAt === null
         ? {
@@ -352,11 +352,11 @@ router.get('/overview', async (_req, res, next) => {
             label: 'Transport',
             value:
               sync.transport === 'both'
-                ? `push + pull (push${sync.pushEnabled ? '' : ' token missing'}, wake ${sync.wakeEnabled ? 'configured' : 'off'})`
+                ? `push + pull (push${sync.pushEnabled ? '' : ' token missing'})`
                 : sync.transport === 'push'
-                  ? `push${sync.pushEnabled ? '' : ' token missing'}${sync.wakeEnabled ? ' + external wake scheduler' : ''}`
+                  ? `push${sync.pushEnabled ? '' : ' token missing'} (triggered by the GitHub Actions workflow)`
                   : sync.transport === 'pull'
-                    ? 'pull only'
+                    ? 'pull only (legacy fallback)'
                     : 'none configured',
           },
           { label: 'Expected cadence', value: `${Math.round(sync.expectedIntervalMs / 60_000)}m` },
@@ -535,7 +535,6 @@ router.get('/overview', async (_req, res, next) => {
         transport: sync.transport,
         pullEnabled: sync.pullEnabled,
         pushEnabled: sync.pushEnabled,
-        wakeEnabled: sync.wakeEnabled,
         expectedIntervalMs: sync.expectedIntervalMs,
         freshnessWindowMs: sync.freshnessWindowMs,
         /** Preserved history, explicitly not part of the current health. */
@@ -566,17 +565,15 @@ router.get('/overview', async (_req, res, next) => {
       },
       scheduling: {
         /**
-         * Snapshot triggering is external to this dashboard. The old Render
-         * scheduler is retired and GitHub Actions owns the schedule, but this
-         * backend has no verified connection to that workflow's status.
-         * "Not connected / not measured" is therefore the only honest value.
+         * Snapshot triggering is external to this dashboard: GitHub Actions is
+         * the only scheduler. This backend holds no schedule and has no
+         * verified connection to that workflow's status, so "not connected /
+         * not measured" is the only honest value — never "healthy".
          */
-        triggerOwner: config.rayern.wakeupSchedulerEnabled ? 'in-process (recovery mode)' : 'GitHub Actions',
+        triggerOwner: 'github-actions',
         connected: false,
         verified: false,
-        note: config.rayern.wakeupSchedulerEnabled
-          ? 'The in-process wake loop is enabled as a recovery path; the GitHub Actions workflow is not connected to this dashboard for status reporting.'
-          : 'Scheduled triggering is owned by GitHub Actions. Its workflow status is not connected to this dashboard, so it is shown as unmeasured rather than healthy or failing.',
+        note: 'Scheduled triggering is owned solely by the GitHub Actions workflow in the Rayern repository. Its status is not integrated with this dashboard, so it is reported as unmeasured rather than healthy or failing. Snapshot freshness is the authoritative signal for whether data is arriving.',
       },
       meta: {
         processUptimeSec: runtime.uptimeSec,
@@ -738,133 +735,6 @@ router.get('/transitions', async (req, res, next) => {
         at: r.triggered_at.toISOString(),
       })),
     )
-  } catch (err) {
-    next(err)
-  }
-})
-
-/* ------------------------- Scheduler (read-only) -------------------------- */
-
-/**
- * GET /system/scheduler
- *
- * Read-only proxy to the independent scheduler's status endpoint. The browser
- * never talks to the scheduler and never sees either credential; the scheduler
- * status token stays in this process. An unreachable/unconfigured scheduler is
- * reported explicitly — it is never rendered as "healthy".
- */
-router.get('/scheduler', async (_req, res, next) => {
-  try {
-    // The legacy Render scheduler is retired. Querying its status endpoint
-    // would surface an old HTTP 503 as a current scheduler failure, which is
-    // exactly the misleading signal this endpoint must not produce. It is only
-    // queried when explicitly re-enabled for recovery.
-    if (!config.rayern.schedulerStatusEnabled) {
-      res.json({
-        configured: false,
-        retired: true,
-        reachable: false,
-        reason:
-          'The legacy Render scheduler is retired, so its status endpoint is not queried and an old 503 is never reported as a current failure. Scheduled triggering is owned by GitHub Actions, whose workflow status is not connected to this dashboard — it is therefore not measured here.',
-        checkedAt: new Date().toISOString(),
-        status: null,
-      })
-      return
-    }
-    if (!config.rayern.schedulerStatusUrl || !config.rayern.schedulerStatusToken) {
-      res.json({
-        configured: false,
-        retired: false,
-        reachable: false,
-        reason:
-          'SCHEDULER_STATUS_URL and SCHEDULER_STATUS_TOKEN are not configured — the external scheduler cannot be queried from this deployment.',
-        checkedAt: new Date().toISOString(),
-        status: null,
-      })
-      return
-    }
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), config.rayern.schedulerTimeoutMs)
-    try {
-      const upstream = await fetch(`${config.rayern.schedulerStatusUrl}/status`, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${config.rayern.schedulerStatusToken}`,
-        },
-        signal: controller.signal,
-      })
-      if (!upstream.ok) {
-        res.json({
-          configured: true,
-          reachable: true,
-          reason: `Scheduler status endpoint answered HTTP ${upstream.status}.`,
-          checkedAt: new Date().toISOString(),
-          status: null,
-        })
-        return
-      }
-      const raw = (await upstream.json()) as Record<string, unknown>
-      // Allow-list: only these fields cross back to the browser.
-      const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
-      const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-      const history = Array.isArray(raw.history)
-        ? raw.history.slice(0, 20).map((entry) => {
-            const e = (entry ?? {}) as Record<string, unknown>
-            return {
-              id: str(e.id),
-              trigger: str(e.trigger),
-              startedAt: str(e.startedAt),
-              finishedAt: str(e.finishedAt),
-              outcome: str(e.outcome),
-              category: str(e.category),
-              httpStatus: num(e.httpStatus),
-              attempts: num(e.attempts),
-              reachedApplication: typeof e.reachedApplication === 'boolean' ? e.reachedApplication : null,
-              message: str(e.message),
-            }
-          })
-        : []
-
-      res.json({
-        configured: true,
-        reachable: true,
-        reason: null,
-        checkedAt: new Date().toISOString(),
-        status: {
-          state: str(raw.state),
-          running: raw.running === true,
-          intervalMs: num(raw.intervalMs),
-          lastScheduledExecutionAt: str(raw.lastScheduledExecutionAt),
-          lastAttemptAt: str(raw.lastAttemptAt),
-          lastSuccessAt: str(raw.lastSuccessAt),
-          lastFailureAt: str(raw.lastFailureAt),
-          lastOutcome: str(raw.lastOutcome),
-          nextScheduledAt: str(raw.nextScheduledAt),
-          consecutiveFailures: num(raw.consecutiveFailures),
-          lastHttpStatus: num(raw.lastHttpStatus),
-          lastErrorCategory: str(raw.lastErrorCategory),
-          edgeChallenge: raw.edgeChallenge === true,
-          reachedApplication:
-            typeof raw.reachedApplication === 'boolean' ? raw.reachedApplication : null,
-          history,
-        },
-      })
-    } catch (err) {
-      const aborted = err instanceof Error && err.name === 'AbortError'
-      res.json({
-        configured: true,
-        reachable: false,
-        reason: aborted
-          ? `Scheduler status request timed out after ${config.rayern.schedulerTimeoutMs}ms.`
-          : 'Scheduler status endpoint is unreachable.',
-        checkedAt: new Date().toISOString(),
-        status: null,
-      })
-    } finally {
-      clearTimeout(timer)
-    }
   } catch (err) {
     next(err)
   }

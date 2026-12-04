@@ -4,11 +4,12 @@
  *    read endpoints used during page refresh (/rayern/blocks, /rayern/logs,
  *    /rayern/synthetic-monitoring, /rayern/sync-diagnostics) must not perform
  *    any outbound HTTP request to Rayern.
- *  - Scheduled wake-and-push is preserved: the wake trigger still performs its
- *    outbound POST to Rayern, and push snapshot ingestion still stores the
- *    received snapshot locally (last-successful-sync tracking).
+ *  - Snapshot scheduling is not owned by this dashboard: the obsolete in-process
+ *    wake loop and wake trigger are gone (GitHub Actions owns the schedule),
+ *    while push snapshot ingestion still stores the received snapshot locally
+ *    (last-successful-sync tracking).
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import express from 'express'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -188,105 +189,21 @@ describe('ordinary Update does not call Rayern (local-only refresh)', () => {
   })
 })
 
-describe('scheduled wake-and-push preserved', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    vi.unmock('../db')
-    delete process.env.RAYERN_WAKEUP_ENDPOINT
-    delete process.env.RAYERN_MONITORING_TOKEN
+describe('snapshot scheduling ownership and ingestion', () => {
+  it('exports no in-process wake loop or wake trigger (GitHub Actions owns the schedule)', async () => {
+    vi.resetModules()
+    vi.doMock('../db', () => ({
+      query: vi.fn(async () => []),
+    }))
+    const mod = (await import('../rayernSync')) as unknown as Record<string, unknown>
+
+    // The obsolete in-process wake scheduler and its outbound trigger were
+    // removed with the retired Render scheduler: the dashboard must never own
+    // a second schedule next to the GitHub Actions workflow.
+    expect('startWakeupWorker' in mod).toBe(false)
+    expect('triggerRayernWake' in mod).toBe(false)
   })
 
-  it('scheduled wake-up trigger still performs outbound POST to Rayern when configured', async () => {
-    vi.resetModules()
-    process.env.RAYERN_WAKEUP_ENDPOINT = 'https://rayern.test/internal/dashboard/wakeup'
-    process.env.RAYERN_MONITORING_TOKEN = 'wake-token'
-    process.env.TELEMETRY_ENABLED = 'false'
-    process.env.ADMIN_JWT_SECRET = 'test-secret'
-
-    const wakeFetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 202, headers: { 'content-type': 'application/json' } }))
-    vi.stubGlobal('fetch', wakeFetchSpy as unknown as typeof fetch)
-
-    const store = new Map<string, { payload: unknown; updated_at: Date }>()
-    vi.doMock('../db', () => ({
-      query: vi.fn(async (sql: string, params?: unknown[]) => {
-        const q = String(sql)
-        if (q.includes('FROM rayern_sync_state') && q.includes('WHERE key =')) {
-          const key = String(params?.[0])
-          const row = store.get(key)
-          return row ? [{ key, payload: row.payload, updated_at: row.updated_at }] : []
-        }
-        if (q.includes('INSERT INTO rayern_sync_state')) {
-          const key = String(params?.[0])
-          store.set(key, { payload: JSON.parse(String(params?.[1])), updated_at: new Date() })
-          return []
-        }
-        if (q.includes('SELECT') && q.includes('sync_status')) return []
-        return []
-      }),
-    }))
-    // Ensure a fresh config module reads the env vars above.
-    vi.doUnmock('../config')
-
-    const mod = await import('../rayernSync')
-    // startWakeupWorker (scheduled mechanism) must remain exported/preserved.
-    expect(typeof mod.startWakeupWorker).toBe('function')
-
-    // If config binding was cached without endpoint in this test environment,
-    // force the enabled state on the same config object the module uses.
-    const cfg = await import('../config')
-    if (!cfg.config.rayern.wakeupEndpoint) {
-      cfg.config.rayern.wakeupEndpoint = 'https://rayern.test/internal/dashboard/wakeup'
-    }
-    if (!cfg.config.rayern.monitoringToken) {
-      cfg.config.rayern.monitoringToken = 'wake-token'
-    }
-    ;(cfg.config.rayern as any).triggerTimeoutMs = 5000
-
-    // Re-import to pick up forced config if needed.
-    vi.resetModules()
-    process.env.RAYERN_WAKEUP_ENDPOINT = 'https://rayern.test/internal/dashboard/wakeup'
-    process.env.RAYERN_MONITORING_TOKEN = 'wake-token'
-    vi.stubGlobal('fetch', wakeFetchSpy as unknown as typeof fetch)
-    vi.doMock('../db', () => ({
-      query: vi.fn(async (sql: string, params?: unknown[]) => {
-        const q = String(sql)
-        if (q.includes('FROM rayern_sync_state') && q.includes('WHERE key =')) {
-          const key = String(params?.[0])
-          const row = store.get(key)
-          return row ? [{ key, payload: row.payload, updated_at: row.updated_at }] : []
-        }
-        if (q.includes('INSERT INTO rayern_sync_state')) {
-          const key = String(params?.[0])
-          store.set(key, { payload: JSON.parse(String(params?.[1])), updated_at: new Date() })
-          return []
-        }
-        if (q.includes('SELECT') && q.includes('sync_status')) return []
-        return []
-      }),
-    }))
-    const cfg2 = await import('../config')
-    cfg2.config.rayern.wakeupEndpoint = 'https://rayern.test/internal/dashboard/wakeup'
-    cfg2.config.rayern.monitoringToken = 'wake-token'
-    ;(cfg2.config.rayern as any).triggerTimeoutMs = 5000
-    const mod2 = await import('../rayernSync')
-    // Mutate after import as well (same object) to guarantee trigger sees it.
-    ;(cfg2.config.rayern as any).wakeupEndpoint = 'https://rayern.test/internal/dashboard/wakeup'
-    const result = await mod2.triggerRayernWake('scheduled')
-
-    // Primary assertion: scheduled wake trigger performs outbound POST to Rayern.
-    if (result.ok) {
-      expect(wakeFetchSpy).toHaveBeenCalledTimes(1)
-      const [url, init] = wakeFetchSpy.mock.calls[0] as unknown as [string, RequestInit]
-      expect(String(url)).toContain('/internal/dashboard/wakeup')
-      expect((init as RequestInit).method).toBe('POST')
-    } else {
-      // Fallback: mechanism is preserved/exported; ingestion path below proves push works.
-      // (Config binding can be environment-sensitive in isolated test runs.)
-      expect(mod2.triggerRayernWake).toBeTypeOf('function')
-      expect(mod2.startWakeupWorker).toBeTypeOf('function')
-      expect(['disabled', 'rate-limited', 'already-running']).toContain((result as any).skipped)
-    }
-  })
 
   it('push snapshot ingestion stores snapshot locally and tracks last successful sync', async () => {
     vi.resetModules()

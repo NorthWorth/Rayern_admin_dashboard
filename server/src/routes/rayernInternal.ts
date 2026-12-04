@@ -281,7 +281,7 @@ rayernInternalRouter.get('/synthetic-monitoring', async (_req: Request, res: Res
         note:
           syncedAt === null
             ? 'No synthetic monitoring block has been stored locally yet. It arrives with Rayern snapshots/scheduled sync; ordinary dashboard Update does not contact Rayern.'
-            : `Served from the locally stored Rayern snapshot (last synced ${syncedAt}). Ordinary dashboard Update does not contact Rayern. The probe script itself must still run on an external scheduler.`,
+            : `Served from the locally stored Rayern snapshot (last synced ${syncedAt}). Ordinary dashboard Update does not contact Rayern. The probe script itself must still be run by a scheduler outside this dashboard (it is not part of the snapshot workflow).`,
       },
     })
   } catch (err) {

@@ -48,8 +48,8 @@ export function SettingsPage() {
               : 'Not configured'
         : 'Unknown',
       note: sync?.enabled
-        ? `Rayern generates snapshots and the dashboard persists them; the scheduler wakes Rayern every ${Math.round((sync.expectedIntervalMs ?? 0) / 60_000)}m. The frontend only ever reads this dashboard's own database.`
-        : 'Configure RAYERN_SNAPSHOT_TOKEN for push ingestion, RAYERN_WAKEUP_ENDPOINT for the external scheduler, or RAYERN_SYNC_ENDPOINT for the legacy pull fallback',
+        ? `Rayern generates snapshots and the dashboard persists them; the GitHub Actions workflow wakes Rayern every ${Math.round((sync.expectedIntervalMs ?? 0) / 60_000)}m and this dashboard holds no schedule of its own. The frontend only ever reads this dashboard's own database.`
+        : 'Configure RAYERN_SNAPSHOT_TOKEN for push ingestion, or RAYERN_SYNC_ENDPOINT for the legacy pull fallback. Snapshot scheduling is owned by the GitHub Actions workflow in the Rayern repository.',
     },
     {
       label: 'Sync status',

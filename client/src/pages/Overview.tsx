@@ -20,6 +20,7 @@ import { marketingService } from '../services/marketing'
 import { revenueService } from '../services/revenue'
 import { rayernService } from '../services/rayern'
 import { completeDailySeries, summariseTrend } from '../lib/period'
+import { funnelAvailabilityNote } from '../lib/measurementNotes'
 import { formatCount, formatCurrencyMajor, formatDate, formatDateTime, formatNumber, rayernReasonText, titleCase } from '../lib/utils'
 import type { HealthStatus } from '../lib/types'
 
@@ -332,9 +333,14 @@ export function OverviewPage() {
             </div>
           </dl>
           <MetricNote>
-            {funnel
-              ? 'Visitor and signup-intent stages come from Rayern’s funnel block — see the funnel page for exact stages and denominators.'
-              : 'Visitor, onboarding, activation and retention stages are shown as unavailable on the funnel page until Rayern reports its funnel block.'}
+            {funnelAvailabilityNote({
+              hasFunnel: funnel !== null,
+              hasActivation: activation !== null,
+              hasRetention: dayN !== null && dayN.available === true,
+              activatedUsers: activation?.activatedUsers,
+              eligibleRegistrations: activation?.eligibleRegistrations,
+              formatNumber,
+            })}
           </MetricNote>
         </SummarySection>
 

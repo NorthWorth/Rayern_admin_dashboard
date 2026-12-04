@@ -1178,120 +1178,6 @@ export function startSyncWorker(): void {
   setInterval(() => void tracedSync('scheduled'), config.rayern.intervalMs).unref()
 }
 
-let triggerRunning = false
-let triggerRateLimitedUntil = 0
-
-function syncEndpointHostForTrigger(): string {
-  try { return new URL(config.rayern.wakeupEndpoint).host } catch { return 'rayern' }
-}
-function syncEndpointPathForTrigger(): string {
-  try { return new URL(config.rayern.wakeupEndpoint).pathname } catch { return '/internal/dashboard-wakeup' }
-}
-
-export async function triggerRayernWake(trigger: 'boot' | 'scheduled' | 'manual'): Promise<SyncResult> {
-  if (!config.rayern.wakeupEndpoint) return { ok: false, skipped: 'disabled' }
-  if (triggerRunning) return { ok: false, skipped: 'already-running' }
-  if (Date.now() < triggerRateLimitedUntil) {
-    const waitSec = Math.ceil((triggerRateLimitedUntil - Date.now()) / 1000)
-    console.log(`[dashboard-sync] skipping wake trigger: rate-limit window still active (${waitSec}s left)`)
-    return { ok: false, skipped: 'rate-limited' }
-  }
-
-  triggerRunning = true
-  const startedAt = Date.now()
-  try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), config.rayern.triggerTimeoutMs)
-    let res: Response
-    try {
-      logOutboundRayern({ operation: 'wake-trigger', destination: config.rayern.wakeupEndpoint, method: 'POST', status: null, outcome: 'attempt' })
-      res = await fetch(config.rayern.wakeupEndpoint, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          ...(config.rayern.monitoringToken ? { Authorization: `Bearer ${config.rayern.monitoringToken}` } : {}),
-        },
-        signal: controller.signal,
-      })
-    } catch (fetchErr) {
-      clearTimeout(timer)
-      const info = classifyFetchError(fetchErr, config.rayern.triggerTimeoutMs)
-      logOutboundRayern({ operation: 'wake-trigger', destination: config.rayern.wakeupEndpoint, method: 'POST', status: null, outcome: info.outcome === 'timeout' ? 'timeout' : 'network_error', error: info.message })
-      await recordSyncDiagnostic({
-        source: 'trigger',
-        endpoint: syncEndpointPathForTrigger(),
-        host: syncEndpointHostForTrigger(),
-        method: 'POST',
-        outcome: info.outcome,
-        status: null,
-        durationMs: Date.now() - startedAt,
-        errorCode: info.code,
-        message: info.message,
-        startedAt,
-        finalUrl: null,
-      })
-      throw fetchErr
-    } finally {
-      clearTimeout(timer)
-    }
-
-    const durationMs = Date.now() - startedAt
-    if (!res.ok) {
-      logOutboundRayern({ operation: 'wake-trigger', destination: config.rayern.wakeupEndpoint, method: 'POST', status: res.status, outcome: 'http_error', error: `HTTP ${res.status}` })
-      const retryAfterSec = parseRetryAfter(res.headers.get('retry-after'))
-      if (res.status === 429 && retryAfterSec !== null) {
-        triggerRateLimitedUntil = Math.max(triggerRateLimitedUntil, Date.now() + Math.min(retryAfterSec, 3_600_000) * 1000)
-      }
-      await recordSyncDiagnostic({
-        source: 'trigger',
-        endpoint: syncEndpointPathForTrigger(),
-        host: syncEndpointHostForTrigger(),
-        method: 'POST',
-        outcome: 'http_error',
-        status: res.status,
-        durationMs,
-        errorCode: res.status === 429 ? 'RAYERN_RATE_LIMITED' : `UPSTREAM_${res.status}`,
-        message: `Rayern wake trigger responded with HTTP ${res.status} ${res.statusText || ''}`.trim(),
-        responseHeaders: res.headers,
-        requestId: res.headers.get('x-request-id'),
-        startedAt,
-        finalUrl: res.url,
-      })
-      if (res.status === 429) throw httpError(429, ' (rate limited)')
-      throw httpError(res.status)
-    }
-
-    logOutboundRayern({ operation: 'wake-trigger', destination: config.rayern.wakeupEndpoint, method: 'POST', status: res.status, outcome: 'success' })
-    console.log(`[dashboard-sync] wake trigger sent (${trigger}) — Rayern will push its snapshot`)
-    return { ok: true }
-  } catch (err) {
-    const message = err instanceof Error ? (err.name === 'AbortError' ? `Rayern wake trigger timed out after ${config.rayern.triggerTimeoutMs}ms` : err.message) : 'Unknown trigger error'
-    console.error(`[dashboard-sync] ${trigger} wake trigger failed: ${message}`)
-    return { ok: false, error: message }
-  } finally {
-    triggerRunning = false
-  }
-}
-
-export function startWakeupWorker(): void {
-  if (!config.rayern.wakeupEndpoint) {
-    console.log('[dashboard-sync] RAYERN_WAKEUP_ENDPOINT not configured — wake/push disabled')
-    return
-  }
-  // The independent scheduler service owns the periodic wake schedule. The
-  // in-process loop stays available only as a documented recovery path, and is
-  // off by default so two schedules can never fire at Rayern simultaneously.
-  if (!config.rayern.wakeupSchedulerEnabled) {
-    console.log(
-      '[dashboard-sync] periodic wake loop disabled — the independent scheduler owns the schedule (set RAYERN_DASHBOARD_WAKE_SCHEDULER=1 only as a recovery path)',
-    )
-    return
-  }
-  console.log(`[dashboard-sync] wake/push enabled → POST ${config.rayern.wakeupEndpoint} every ${formatIntervalMs(config.rayern.wakeupIntervalMs)}`)
-  setTimeout(() => void triggerRayernWake('boot'), 10_000).unref()
-  setInterval(() => void triggerRayernWake('scheduled'), config.rayern.wakeupIntervalMs).unref()
-}
-
 /**
  * One transport's own execution history. `retired` marks a transport that is
  * no longer configured: its history is preserved and displayed as historical
@@ -1363,7 +1249,6 @@ export async function getSyncStatus(): Promise<{
   currentTransport: SyncCurrentTransport
   pullEnabled: boolean
   pushEnabled: boolean
-  wakeEnabled: boolean
   /** Window after which the newest successful snapshot counts as stale. */
   freshnessWindowMs: number
   /** Cadence the deployment is expected to deliver data on. */
@@ -1392,8 +1277,7 @@ export async function getSyncStatus(): Promise<{
   }
   const pushEnabled = Boolean(process.env.RAYERN_SNAPSHOT_TOKEN?.trim())
   const pullEnabled = rayernSyncEnabled()
-  const wakeEnabled = Boolean(config.rayern.wakeupEndpoint)
-  const enabled = pullEnabled || pushEnabled || wakeEnabled
+  const enabled = pullEnabled || pushEnabled
 
   // The transport that actually receives snapshots now. Push receipts win
   // whenever push is configured; a pull-only deployment reports pull.
@@ -1422,8 +1306,8 @@ export async function getSyncStatus(): Promise<{
   }
 
   const pushHistory: TransportHistory = {
-    configured: pushEnabled || wakeEnabled,
-    retired: !(pushEnabled || wakeEnabled),
+    configured: pushEnabled,
+    retired: !pushEnabled,
     lastAttemptAt: isoOrNull(row?.push_last_attempt_at),
     lastSuccessAt: pushLastSuccessAt,
     lastFailureAt: isoOrNull(row?.push_last_failure_at),
@@ -1442,8 +1326,9 @@ export async function getSyncStatus(): Promise<{
       ? null
       : successCandidates.sort((a, b) => Date.parse(b) - Date.parse(a))[0]
 
-  // A pull deployment is expected every RAYERN_SYNC_INTERVAL_MS; a push/wake
-  // deployment is expected every RAYERN_SNAPSHOT_INTERVAL_MS (2h by default).
+  // A pull deployment is expected every RAYERN_SYNC_INTERVAL_MS; a push
+  // deployment is expected every RAYERN_SNAPSHOT_INTERVAL_MS (2h by default,
+  // matching the GitHub Actions cadence).
   const expectedIntervalMs = pullEnabled && !pushEnabled ? config.rayern.intervalMs : config.rayern.snapshotIntervalMs
   const freshnessWindowMs =
     pullEnabled && !pushEnabled ? config.rayern.intervalMs * 2.5 : config.rayern.snapshotStaleMs
@@ -1451,13 +1336,7 @@ export async function getSyncStatus(): Promise<{
     enabled &&
     (lastSuccessAt === null || Date.now() - new Date(lastSuccessAt).getTime() > freshnessWindowMs)
   const transport: 'push' | 'pull' | 'both' | 'none' =
-    pullEnabled && (pushEnabled || wakeEnabled)
-      ? 'both'
-      : pullEnabled
-        ? 'pull'
-        : pushEnabled || wakeEnabled
-          ? 'push'
-          : 'none'
+    pullEnabled && pushEnabled ? 'both' : pushEnabled ? 'push' : pullEnabled ? 'pull' : 'none'
 
   const current: TransportHistory =
     currentTransport === 'push' ? pushHistory : currentTransport === 'pull' ? pullHistory : pushHistory
@@ -1468,7 +1347,6 @@ export async function getSyncStatus(): Promise<{
     currentTransport,
     pullEnabled,
     pushEnabled,
-    wakeEnabled,
     freshnessWindowMs,
     expectedIntervalMs,
     // Everything below is scoped to the CURRENT transport. A retired pull

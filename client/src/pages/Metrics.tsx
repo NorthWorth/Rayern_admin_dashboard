@@ -8,6 +8,12 @@ import { useQuery } from '../hooks/useQuery'
 import { usePageRefresh } from '../hooks/usePageRefresh'
 import { formatCount, formatNumber, titleCase } from '../lib/utils'
 
+/** Grammatical label for the pending-deletion count (0 / 1 / many). */
+export function pendingRequestsLabel(count: number): string {
+  if (count === 0) return 'No requests pending'
+  return count === 1 ? '1 request pending' : `${formatNumber(count)} requests pending`
+}
+
 export function MetricsPage() {
   const q = useQuery(() => platformMetricsService.overview())
   usePageRefresh([q])
@@ -51,8 +57,8 @@ export function MetricsPage() {
           sub={
             q.data && q.data.deletedAccounts30d === null
               ? 'Rayern does not track deletion accounting'
-              : q.data && q.data.deletionRequestsPending !== null && q.data.deletionRequestsPending > 0
-                ? `${q.data.deletionRequestsPending} requests pending`
+              : q.data && q.data.deletionRequestsPending !== null
+                ? pendingRequestsLabel(q.data.deletionRequestsPending)
                 : undefined
           }
         />

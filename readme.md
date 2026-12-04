@@ -6,12 +6,12 @@ A standalone internal administration and observability console for Rayern. This 
 
 Rayern is the authoritative source of customer and product data. This dashboard
 receives aggregate snapshots from Rayern, stores them in its own database and
-serves its own frontend from local data. An independent scheduler service
-(`scheduler/`) initiates Rayern's snapshot-generation workflow on a fixed
-cadence.
+serves its own frontend from local data. Snapshot scheduling has exactly one
+owner: the **GitHub Actions workflow in the Rayern repository**. This dashboard
+runs no scheduler and never triggers Rayern.
 
 ```
-        scheduler/ (independent service, every 2h by default)
+   GitHub Actions (Rayern repo, every 2h)
                      │
                      │  authenticated POST /internal/dashboard-wakeup
                      ▼
@@ -32,7 +32,7 @@ cadence.
 - Ordinary page loads, navigation and the local Update control read the dashboard's own database. They do not trigger Rayern requests.
 - Rayern pushes validated aggregate snapshots; dashboard ingestion is authenticated with `RAYERN_SNAPSHOT_TOKEN`, idempotent and transactional.
 - A legacy dashboard-side pull worker (`RAYERN_SYNC_ENDPOINT`) remains available as a fallback transport; it is not required.
-- The dashboard-owned periodic wake loop is **disabled by default** so only one schedule exists. `RAYERN_DASHBOARD_WAKE_SCHEDULER=1` is a documented recovery path only.
+- This dashboard owns **no** schedule: there is no in-process wake loop and no scheduler service. GitHub Actions is the sole trigger owner, and its workflow status is not integrated here (so it is reported as unmeasured, never healthy).
 - Email sending is admin-initiated only. Verification and password-reset emails remain part of Rayern's own application flow and are never sent from this console.
 - The backend uses its own PostgreSQL database (or an embedded PGlite dev database when no DATABASE_URL is configured).
 
@@ -153,13 +153,9 @@ bun run dev:server   # API server only
 | `CORS_ORIGINS` | Comma-separated allowed origins for production CORS | No (allow all in dev) |
 | `SERVE_STATIC` | Set to `true` to serve the compiled frontend from this API server | No |
 | `RAYERN_SNAPSHOT_TOKEN` | Dedicated bearer token Rayern presents when pushing a snapshot to this dashboard | No (push ingestion fails closed without it) |
-| `RAYERN_WAKEUP_ENDPOINT` | Rayern endpoint the scheduler wakes | No |
-| `RAYERN_DASHBOARD_WAKE_SCHEDULER` | `1` re-enables the legacy in-process wake loop (must not run with the scheduler) | No (default off) |
 | `RAYERN_SNAPSHOT_INTERVAL_MS` | Expected cadence of pushed snapshots (default 2h) | No |
 | `RAYERN_SNAPSHOT_STALE_MS` | Window after which the newest snapshot counts as stale (default 2.5 × cadence) | No |
 | `RAYERN_BILLING_CURRENCY` | Currency the dashboard expects Rayern to report; a mismatch is a diagnostic, never a silent drop | No (no expectation) |
-| `SCHEDULER_STATUS_URL` | Base URL of the independent scheduler's status endpoint (proxied server-side) | No |
-| `SCHEDULER_STATUS_TOKEN` | Read-only credential for the scheduler status endpoint | No |
 | `RAYERN_SYNC_ENDPOINT` | Full URL of the Rayern metrics endpoint the dashboard pulls from | No (sync disabled if empty) |
 | `RAYERN_API_BASE_URL` | Base URL of the Rayern API (used to construct sync endpoint if `RAYERN_SYNC_ENDPOINT` is empty) | No |
 | `RAYERN_MONITORING_TOKEN` | Bearer token sent to Rayern for the sync endpoint | No |
@@ -191,7 +187,7 @@ When no API URL is configured (`VITE_ADMIN_API_URL` unset), the frontend shows d
 
 Snapshots are **pushed** by Rayern and stored locally:
 
-- The independent scheduler (`scheduler/`) POSTs Rayern's wake endpoint every `SCHEDULER_INTERVAL_MS` (default two hours). Rayern generates an aggregate snapshot and pushes it to `POST /internal/dashboard/rayern-snapshot`.
+- The GitHub Actions workflow in the Rayern repository (every two hours) POSTs Rayern's wake endpoint. Rayern generates an aggregate snapshot and pushes it to `POST /internal/dashboard/rayern-snapshot`. This dashboard holds no schedule of its own.
 - Ingestion authenticates with `RAYERN_SNAPSHOT_TOKEN`, validates with Zod (unknown fields are stripped), guarantees idempotency and out-of-order protection, and writes every section plus its bookkeeping in **one transaction**. A failed ingestion leaves the previous snapshot intact.
 - The frontend reads the dashboard database only. It never tells Rayern anything happened.
 - Staleness is transport-aware: a push-only deployment becomes stale when no successful snapshot arrives within `RAYERN_SNAPSHOT_STALE_MS` (default 2.5 × the 2-hour cadence).
@@ -200,8 +196,10 @@ Snapshots are **pushed** by Rayern and stored locally:
 Optional legacy pull transport: set `RAYERN_SYNC_ENDPOINT` + `RAYERN_MONITORING_TOKEN`
 and the dashboard will also pull on `RAYERN_SYNC_INTERVAL_MS`.
 
-Scheduler setup, environment variables and the Render edge-challenge behaviour
-are documented in [`scheduler/README.md`](scheduler/README.md).
+The Rayern-side endpoint contract is documented in
+[`docs/rayern-wakeup-contract.md`](docs/rayern-wakeup-contract.md). Workflow
+status is deliberately **not** integrated into this dashboard: it is reported as
+"not connected / not measured" rather than inferred as healthy.
 
 ## Email system
 

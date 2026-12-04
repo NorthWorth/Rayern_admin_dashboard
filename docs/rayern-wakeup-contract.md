@@ -1,14 +1,15 @@
 # Rayern-side wake-and-push contract (Dashboard receiver already implemented)
 
-The Dashboard repository now exposes a push-ingestion endpoint and a wake-up
-trigger scheduler. Rayern (separate repository, not in this workspace) must
-implement the counterpart described here. Until it does, the Dashboard keeps
-the legacy pull sync available as a fallback
-(`RAYERN_PULL_FALLBACK_ENABLED=1`).
+The Dashboard repository exposes a push-ingestion endpoint. The schedule that
+calls Rayern's wake endpoint is owned **solely** by the GitHub Actions workflow
+in the Rayern repository; the Dashboard runs no scheduler and never triggers
+Rayern. Rayern (separate repository, not in this workspace) must implement the
+counterpart described here. Until it does, the Dashboard keeps the legacy pull
+sync available as a fallback (`RAYERN_PULL_FALLBACK_ENABLED=1`).
 
 ## Endpoints Rayern must implement
 
-### 1. `POST /internal/dashboard-wakeup` (or configured `RAYERN_WAKEUP_ENDPOINT`)
+### 1. `POST /internal/dashboard-wakeup` (the endpoint GitHub Actions calls)
 
 - Lightweight, authenticated. Auth: `Authorization: Bearer <RAYERN_MONITORING_TOKEN>`
   (the same monitoring token the dashboard already sends).
@@ -18,8 +19,9 @@ the legacy pull sync available as a fallback
 - Must be idempotent: duplicate triggers (within a short window) must not
   start overlapping push jobs.
 - Must never echo credentials or include them in logs/responses.
-- On cold start, Render holds the request until the service wakes (~1 min);
-  the dashboard trigger timeout is 90s to accommodate this.
+- On cold start the host may hold the request until the service wakes; the
+  GitHub Actions workflow's own request timeout (not a dashboard setting) must
+  accommodate this.
 
 ### 2. Rayern → Dashboard push
 

@@ -192,8 +192,18 @@ export function ErrorsPage() {
           subtitle="Grouped operational errors across services"
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <SearchInput value={search} onChange={setSearch} placeholder="Search message, endpoint, trace…" className="w-72" />
-              <Select aria-label="Filter by severity" value={severity} onChange={(e) => setSeverity(e.target.value as ErrorSeverity | 'all')} className="w-36">
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search message, endpoint, trace…"
+                className="w-full sm:w-72"
+              />
+              <Select
+                aria-label="Filter by severity"
+                value={severity}
+                onChange={(e) => setSeverity(e.target.value as ErrorSeverity | 'all')}
+                className="w-full sm:w-36"
+              >
                 <option value="all">All severities</option>
                 <option value="critical">Critical</option>
                 <option value="high">High</option>

@@ -293,12 +293,20 @@ export function buildSystemOverview(): SystemOverview {
     latency: { p50: 86, p90: 148, p95: 224, p99: 410 },
     recentFailures,
     sync: {
+      // Push transport configured, nothing received yet — the same state the
+      // per-source board shows (every source is "never received") and the only
+      // status the backend computes for "configured with no successful
+      // snapshot". No attempt, success or transport claim is invented.
       enabled: true,
-      status: 'healthy' as const,
-      lastSuccessAt: minutesAgo(4),
-      lastSuccessTransport: 'pull',
-      lastAttemptAt: minutesAgo(4),
-      lastFailureAt: daysAgo(2),
+      status: 'degraded' as const,
+      transport: 'push' as const,
+      currentTransport: 'push' as const,
+      pullEnabled: false,
+      pushEnabled: true,
+      lastSuccessAt: null,
+      lastSuccessTransport: null,
+      lastAttemptAt: null,
+      lastFailureAt: null,
       lastError: null,
       consecutiveFailures: 0,
       stale: false,

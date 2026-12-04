@@ -1,9 +1,14 @@
-# Measurement status: what is measured, what is provisional, what is blocked
+# Measurement status: definitions, sources and approval state
 
-This file records the definition status of every metric that was reported as
-"not measured" in the founder dashboard, so a number can never quietly move
-from *proposal* to *KPI* without sign-off. It is a status record, not a
-specification of new metrics.
+This file records the definition, authoritative source, denominator, observation
+window and availability condition of every founder-dashboard metric, and the
+exact reason a metric is unavailable when it is. It separates **technical**
+limitations (the data does not exist or the window has not elapsed) from
+**product decisions** (a definition nobody has approved yet).
+
+No definition in this file is marked approved unless it was explicitly approved.
+Anything marked *Provisional* is displayed for context and must not be treated
+as an agreed business KPI.
 
 Legend
 
@@ -12,8 +17,13 @@ Legend
 | **Implemented** | Calculation exists, runs on persisted records, and is displayed. |
 | **Implemented — awaiting observation** | Calculation exists but needs history/data before it reports a value. |
 | **Provisional** | A definition exists and is displayed, but is **not** an approved business KPI. |
-| **Blocked upstream** | Cannot be computed from data Rayern stores today. |
-| **Blocked by configuration** | Code exists; a deployment setting or scheduler is missing. |
+| **Blocked (technical)** | Cannot be computed from data Rayern stores today. |
+| **Blocked by configuration** | Code exists; a deployment setting or an external schedule is missing. |
+
+Snapshot scheduling ownership: **GitHub Actions only.** The dashboard runs no
+scheduler, holds no schedule and never triggers Rayern (see §13). The
+`RAYERN_DASHBOARD_WAKE_SCHEDULER` recovery loop and the independent
+`scheduler/` service were removed.
 
 ---
 
@@ -21,169 +31,322 @@ Legend
 
 **Status: Implemented.**
 
-- Capture: first-party beacons (`POST /api/v1/visitors/visit`,
+- **Definition.** Distinct visitors in the 30-day window, each counted once,
+  under the normalized first-touch source of their earliest visit.
+- **Authoritative source.** First-party beacons (`POST /api/v1/visitors/visit`,
   `POST /api/v1/auth/signup-intent`) plus the registration payload's
-  `attribution` object. Captured fields: `visitorId`, UTM
-  `source`/`medium`/`campaign`, referrer **host only**, landing path, surface.
-  No IP, user-agent, cookie or full URL is stored.
-- First-touch: the attribution is persisted in `localStorage` on entry and sent
-  once with registration; later visits never overwrite the original value.
-- Normalization (`server/src/utils/acquisitionSource.js`): a recognised UTM
-  source wins, then a recognised referrer domain (`x.com`, `t.co`,
-  `twitter.com` → X; `wa.me`, `web.whatsapp.com` → WhatsApp; `l.facebook.com` →
-  Facebook; `instagram.com`; `linkedin.com`; search engines → Google / other
-  search), then our own domain → Direct, then any other external host →
-  Other referral.
-- **A visitor with neither a UTM tag nor a referrer is reported as
-  "Unknown (no referrer recorded)", not as Direct.** Direct is only claimed
-  when the referrer is our own site.
-- Counting: distinct visitors in the 30-day window, **each counted once, under
-  their earliest visit**. A later campaign visit cannot re-attribute a visitor.
-- Campaign attribution (`utm.campaign`) is retained separately from the
-  normalized source.
+  `attribution` object. Captured: `visitorId`, UTM `source`/`medium`/`campaign`,
+  referrer **host only**, landing path, surface. No IP, user agent, cookie or
+  full URL is stored.
+- **Calculation / denominator.** One row per distinct visitor; buckets from
+  `server/src/utils/acquisitionSource.js` (recognised UTM source → recognised
+  referrer domain → own site = Direct → any other host = Other referral → no
+  evidence at all = Unknown). `topSources` is the top ten buckets by visitors.
+- **Observation window.** 30 UTC days.
+- **Availability.** Always available; per-bucket counts are 0 when a bucket has
+  no visitors. A visitor with neither UTM nor referrer is **Unknown**, never
+  Direct.
+- **Dependencies.** The landing page must keep sending beacons; no further work.
 
-## 2. Onboarding completion
+## 2. Onboarding completion (`onboarding` block)
 
 **Status: Implemented.**
 
-- `onboarding.completedAt` is written by Rayern's onboarding controller only
-  when **every** checklist step re-verifies server-side: email verified, first
-  client, first project, first task. It is a completed/not-completed fact, not
-  an inference from unrelated activity.
-- The metrics payload now carries an `onboarding` block derived server-side:
-  `totalAccounts`, `completedAccounts`, `incompleteAccounts`, `completed30d`,
-  `completionRatePct`.
-- The funnel's "Onboarding completed" stage renders the count and share. A
-  partially completed onboarding is never counted, and no per-account detail is
-  exposed (aggregate only).
+- **Definition.** Accounts whose activation checklist is fully complete.
+- **Authoritative source.** `User.onboarding.completedAt`, written by
+  `onboardingController.deriveOnboardingState` only when **every** step
+  re-verifies server-side (email verified, first client, first project, first
+  task).
+- **Calculation / denominator.** `completionRatePct = completedAccounts /
+  totalAccounts` (all accounts). `completed30d` counts completion inside the
+  window. Partially complete accounts are never counted.
+- **Observation window.** Point-in-time total; 30 UTC days for `completed30d`.
+- **Availability.** Null rate only when there are no accounts.
+- **Dependencies.** None.
 
-## 3. Funnel-level retention ("Retained" stage)
+## 3. Activation (`analytics.activation`)
 
-**Status: Blocked — definition not agreed. Intentionally unmeasured.**
+**Status: Implemented and verified — Provisional (awaiting product approval).**
 
-Weekly cohort retention (Retention page) is a *different* measurement: it
-asks "of the cohort registered in week N, how many were active in week N+1?".
-It is not a funnel retained-stage count and is not copied into the funnel.
+- **Recommended definition (not approved).** An account is *activated* when its
+  **first meaningful product action** happens within **14 days** of
+  registration. Meaningful = creating a client, project, task, lead, meeting,
+  document or deliverable, or a recorded `user.first_*` event. Registration,
+  login, onboarding completion and subscription events do **not** activate.
+- **Authoritative source.** Entity `createdAt` timestamps (complete history) and
+  the `activityevents` stream (forward-only, 180-day TTL).
+- **Calculation / denominator.** `activatedUsers / eligibleRegistrations`.
+  Eligible = account created at least 14 days before generation. Immature
+  registrations are excluded from the denominator and reported separately as
+  `immatureRegistrations`; accounts with no qualifying action are reported as
+  `noQualifyingAction`. Repeated activity cannot double count because only the
+  first action timestamp is used.
+- **Observation window.** 14 days from registration.
+- **Availability.** `activationRatePct` is null only when there are no eligible
+  registrations — never when the rate happens to be 0.
+- **Verification (this change).** The implementation is faithful to the
+  definition above: eligibility, the first-action rule, the exclusion of logins
+  and the immature/denominator split were exercised against the real endpoint
+  (`server/scripts/measurement-smoke.mjs`, 25 checks). No definition change was
+  made to force a non-null rate.
+- **Dependencies.** Product approval. Nothing else is missing technically.
 
-A funnel-level retained count needs an agreed definition covering:
+## 4. Funnel-level retention ("Retained" stage)
 
-1. **Meaningful activity** — the approved core-action set (currently
-   `client.created`, `project.created|completed`, `task.created|completed`,
-   `lead.created`, `meeting.created`, `document.uploaded`,
-   `deliverable.created`, and the `user.first_*` events). Logins, page views
-   and background requests are excluded.
-2. **Horizon** — e.g. "still active in day 30–37 after registration".
-3. **Eligible cohort** — registrations whose horizon has fully elapsed.
-4. **Observation window** — the UTC window the activity is counted in.
-5. **Insufficient observation time** — immature cohorts must report *null*, not
-   a partial rate.
+**Status: Blocked — definition not agreed. Intentionally unmeasured. Awaiting
+product approval.**
 
-Until product sign-off fixes all five, the stage stays explicitly unavailable.
+The funnel's retained stage is not the same measurement as day-N retention or
+weekly cohort retention, and is not copied from either.
 
-## 4. Activation and retention definitions
+**Proposed definition for approval**
 
-**Status: Provisional — requires product sign-off.**
-
-| Definition | Where | State |
+| Element | Proposal | Why |
 | --- | --- | --- |
-| Activation = first core action (client/project/task/lead/meeting/document/deliverable creation, or a `user.first_*` event) within **14 days** of registration | `services/analyticsService.js` (`ANALYTICS_WINDOWS.activationDays`) | Implemented, displayed, **provisional** |
-| Activation (funnel variant) = `onboarding.completedAt` set | `funnel.activated30d` | Implemented, displayed, **provisional** |
-| Retention = weekly Monday-start registration cohort with ≥1 activity event in the following week | `engagement.cohorts` | Implemented; immature cohorts report `null` |
-| Day-N retention (D1/D7/D30) | `analytics.retention` | Implemented; declared by window |
-| Funnel retained stage | — | Not defined (see §3) |
+| Meaningful activity | The activation core-action set: creating a client, project, task, lead, meeting, document or deliverable (entity `createdAt`), plus `meeting.completed` and `deliverable.submitted` | These are the only actions that represent work inside a workspace. Logins and page views are excluded because they measure presence, not use. |
+| Unit | **User**, attributed to the single workspace the signup created | Rayern creates exactly one workspace per signup, so user-level and workspace-level retention coincide for the normal case. Multi-workspace owners are flagged elsewhere as owner-derived. |
+| Cohort entry | `User.createdAt` (registration day, UTC) | The only persisted, immutable cohort key. |
+| Retention interval | **Day 30**: at least one meaningful action on day 30 (±0 days) after registration | Day 30 matches how the dashboard already reads D1/D7/D30; a single day is unambiguous and reproducible. |
+| Observation window | 30 days after registration, fully elapsed | Prevents partial-cohort inflation. |
+| Immature cohorts | Report `null` with reason `observation_window_incomplete` | A partial window cannot produce a rate; showing 0% would be false. |
+| Insufficient history | Report `null` with reason `no_cohort_members` / `no_meaningful_activity_recorded_yet` | Distinguishes "nobody registered" from "everyone churned". |
 
-The dashboard labels the activation/retention stages "provisional" and does not
-present them as approved KPIs. Historical calculations were not changed.
+**Implications the product owner must accept**
 
-## 5. Engagement (DAU / WAU / MAU / cohorts)
+1. A user active on day 29 and day 31 but not day 30 counts as *not retained*.
+   If "still using the product around day 30" is the intent, a window
+   (day 30–37) is the better definition and must be approved instead.
+2. The 180-day event TTL and the forward-only start of the event stream mean
+   only entity-creation activity is available historically.
+3. Adding `meeting.completed` and `deliverable.submitted` to the core set
+   (§8) slightly widens who can qualify; the rate is not comparable across the
+   change boundary and should be reported from the change forward.
 
-**Status: Implemented — awaiting observation.**
+Until that decision, the funnel retained stage stays explicitly unavailable.
 
-- Meaningful activity is the approved core-action set only (see §3.1);
-  `user.registered`, `user.login`, `user.signup_intent`,
-  `user.onboarding_completed` and subscription events are **not** activity.
-- Events persist in `activityevents` (180-day TTL); DAU/WAU/MAU are distinct
-  owner counts over 1 / 7 / 30 UTC days.
-- With **no** activity events at all the block reports `available: false`,
-  `reason: no_activity_data_yet` and nulls — never zero.
-- If the dashboard shows DAU/WAU/MAU as unavailable, the cause is an empty
-  event stream (no product action recorded yet), not a missing binding: the
-  synchronization and rendering path is verified.
+## 5. Weekly cohort retention (`engagement.cohorts`)
 
-## 6. Module adoption
+**Status: Implemented and verified — Provisional (definition not approved).**
 
-**Status: Implemented (seven modules), one module blocked.**
+- **Definition.** Users registered in a Monday-start UTC week who record **any
+  activity event** during the following UTC week.
+- **Authoritative source.** `User.createdAt` for the cohort, `activityevents`
+  for the activity.
+- **Calculation / denominator.** `retainedNextWeek / usersRegistered` per
+  cohort; the 8 most recent cohorts are returned.
+- **Observation window.** One full following week.
+- **Availability.** `retainedNextWeek` and `retentionPct` are `null` until the
+  following week has fully elapsed (immature cohorts are never 0%).
+- **Verified properties.** Cohort assignment uses UTC Monday boundaries,
+  activity weeks are deduplicated per owner (a Set of weeks, so duplicate events
+  in one week cannot double count), and event timestamps are UTC
+  (`$dateTrunc` on `occurredAt`).
+- **Known inconsistency (documented, not changed).** This block counts *any*
+  event for activity (including `user.logged_in`), while day-N retention and
+  activation count only core work actions. That is why an account that only
+  logs in can appear in `engagement.cohorts` but never in `analytics.retention`.
+  Aligning them is a definition decision, so it is listed here rather than
+  changed silently.
+- **Dependencies.** Product approval of the activity set.
 
-| Module | Source | Usage definition |
+## 6. Day-N retention (`analytics.retention`)
+
+**Status: Implemented — Provisional (definition not approved).**
+
+- **Definition.** A user is retained at D*n* when they record at least one core
+  work action **exactly** *n* calendar days after their registration day
+  (D1, D7, D30).
+- **Authoritative source.** Entity `createdAt` (all history) unioned with the
+  core event types in `activityevents`.
+- **Calculation / denominator.** `retainedUsers / cohortMembersConsidered`, per
+  Dn and per Monday-start registration cohort (last 90 days).
+- **Observation window.** *n* days after each cohort's week ends.
+- **Availability.** A Dn entry is `null` until every member's Dn day has
+  elapsed. The summary now also reports `matureCohorts` / `immatureCohorts` and
+  a `reason` (`observation_window_incomplete` vs `no_cohort_members`) so "no
+  mature cohort yet" can never be mistaken for "0% retained".
+- **Duplicates.** Activity days are a per-owner `Set` of UTC dates, so several
+  events on the same day count once (asserted in the measurement test).
+- **Dependencies.** Product approval of the exact-day definition (§4 explains
+  the alternative).
+
+## 7. Engagement: DAU / WAU / MAU (`engagement`)
+
+**Status: Implemented and verified — Provisional (definition not approved).**
+
+- **Definition.** Distinct signed-in owners (`owner != null`) with **at least
+  one recorded activity event** in the last 1 / 7 / 30 UTC days including today.
+- **Authoritative source.** `activityevents` (180-day TTL).
+- **Calculation / denominator.** `$group` on `owner` then `$count`, per window.
+  A user active five times in a day counts once.
+- **Observation window.** Today (UTC), rolling 7 days, rolling 30 days.
+- **Availability.** With **no** events at all the block reports
+  `available: false`, `reason: no_activity_data_yet` and nulls — never zero.
+- **Correction to the previous version of this document.** It previously said
+  logins were not activity for this block. That was wrong: DAU/WAU/MAU count
+  **any** recorded event for an owner, including `user.logged_in`,
+  `user.registered` and subscription events. The measurement test asserts both
+  facts: a login-only account is in DAU but is never activated and never
+  retained by day-N retention. Whether logins *should* count for DAU is an
+  open product decision.
+- **Dependencies.** Real users must use the product; there is no way to
+  backfill, and no fabricated activity is ever inserted.
+
+## 8. Activity instrumentation (event stream)
+
+**Status: Implemented. Two genuine product actions added.**
+
+Existing sources: registration, login, signup intent, onboarding completion,
+client/project/task/lead/meeting creation, task/project completion, document
+upload, deliverable creation, subscription activation and the `user.first_*`
+events.
+
+**Added in this change (previously uninstrumented genuine actions):**
+
+| Event | Emitted from | Why |
 | --- | --- | --- |
-| Clients | `clients.owner` | ≥1 client record |
-| Leads | `leads.owner` | ≥1 lead record |
-| Projects | `projects.owner` | ≥1 project record |
-| Tasks | `tasks.owner` | ≥1 task record |
-| Deliverables & reviews | `deliverables.owner` | ≥1 deliverable record |
-| Meetings | `meetings.owner` | ≥1 meeting record |
-| Notifications | `notifications.user` | ≥1 delivered notification |
-| Follow-ups | — | **Blocked**: Rayern stores no follow-up record (the action centre derives its list from tasks/deliverables/meetings), so it is reported separately as not measurable |
+| `meeting.completed` | `PATCH /api/v1/meetings/:id` when the status transitions into `Completed` | The meeting lifecycle was invisible after creation, so owners who only work existing meetings looked inactive. |
+| `deliverable.submitted` | `PUT /api/v1/deliverables/:id` when the status becomes `Ready for Review` | Review is a core workflow; only creation was recorded, so submitting work never counted as activity. |
 
-- Denominator: all workspaces (Rayern creates one workspace per signup).
-- Each owner is counted **once per module**, however many records it has.
-- Viewing a module never counts: only persisted records do.
-- Owner-derived attribution, so the figures are exact for single-workspace
-  owners (the normal case).
+Both are emitted after the write succeeds, through the existing
+fire-and-forget helper (never blocking or failing the request), store no
+content, and are included in the activation/retention core set.
 
-## 7. Endpoint health
+**Not instrumented (deliberately):** client-side review approvals (the actor is
+an external client, not a signed-in owner) and dashboard-side admin actions
+(they are not Rayern product usage). Page views are never recorded.
+
+**Verification.** `server/scripts/measurement-smoke.mjs` asserts both new types
+persist and that an unknown type is rejected instead of stored.
+
+## 9. Module adoption (`moduleAdoption`)
+
+**Status: Implemented for seven modules; Follow-ups blocked (technical).**
+
+| Module | Authoritative source | Usage = | Available |
+| --- | --- | --- | --- |
+| Clients | `clients.owner` | ≥1 stored client record | Yes |
+| Leads | `leads.owner` | ≥1 stored lead record | Yes |
+| Projects | `projects.owner` | ≥1 stored project record | Yes |
+| Tasks | `tasks.owner` | ≥1 stored task record | Yes |
+| Deliverables & reviews | `deliverables.owner` | ≥1 stored deliverable record | Yes |
+| Meetings | `meetings.owner` | ≥1 stored meeting record | Yes |
+| Notifications | `notifications.user` | ≥1 delivered notification | Yes |
+| Follow-ups | — | — | **No — see §10** |
+
+- **Calculation / denominator.** `workspacesUsing / eligibleWorkspaces` where
+  `eligibleWorkspaces = Workspace.countDocuments({})` — the **same** denominator
+  for every module. Each owner is counted **once per module** through
+  `distinct("owner")`, however many records it has (verified: three client rows
+  across two owners report 2).
+- **Genuine usage, never page views.** Only persisted records count; opening a
+  module records nothing.
+- **Availability.** Each row carries `available` and a source-specific
+  `reason`. A module whose collection exists but has no rows reports 0 — that
+  is a measured zero. A module with no source at all reports `available: false`
+  with a reason; it is never turned into 0.
+- **Attribution.** Owner-derived. Rayern creates one workspace per signup, so
+  this is exact for single-workspace owners (the normal case). Multi-workspace
+  owners are reported separately as ambiguous in the workspace-adoption block.
+- **Dependencies.** None for the seven; Follow-ups needs a product decision
+  (§10).
+
+## 10. Follow-up adoption — blocked, with the exact missing contract
+
+**Status: Blocked (technical). No persisted follow-up source exists.
+Awaiting product approval of the persistence change below.**
+
+Findings from the Rayern codebase:
+
+- There is **no** follow-up model, field, route or event. `server/src/models`
+  contains no follow-up entity; `actionCenterController` derives an action
+  centre from tasks, deliverables and meetings at read time and persists
+  nothing.
+- The word "follow-up" appears only in marketing copy, notification-settings
+  copy and a review-note placeholder. **The product does not define any record
+  as a follow-up.**
+- Existing records therefore cannot establish workspaces that "do" follow-ups,
+  and counting tasks, notes or meetings as follow-ups is explicitly not
+  allowed by the measurement contract.
+
+**Minimal proposed persistence (needs approval — deliberately not built):**
+
+A follow-up has to be something a user actually performs, otherwise adoption
+would be a permanent, meaningless zero. The smallest change that would record
+genuine usage is:
+
+1. A durable action-centre disposition: `followUp.markedHandledAt` /
+   `followUp.snoozedUntil` on the underlying record, or a small
+   `followups` collection with `{ owner, sourceType, sourceId, dueAt,
+   handledAt }`.
+2. A single authenticated endpoint that writes the disposition
+   (`PATCH /api/v1/action-center/:type/:id/follow-up`), so the UI action and
+   the measurement come from the same write.
+3. An `activityevents` type `followup.handled`, emitted from that endpoint, so
+   engagement and retention see the action too.
+4. Adoption is then `distinct(owner)` of disposed follow-ups over
+   `eligibleWorkspaces` — identical semantics to §9.
+
+Until that exists, the dashboard reports Follow-ups as unavailable with
+`no_followup_source` and does not borrow another module's number. Building the
+model without a UI write path would produce a fabricated zero, so it is left as
+a product decision rather than implemented speculatively.
+
+## 11. Endpoint health (`endpointHealth`)
 
 **Status: Blocked by configuration / observation. No threshold was lowered.**
 
-`endpointHealth` is computed from the in-process telemetry ring buffer and
-reports `available: false` with an explicit reason:
+- **Source.** The in-process telemetry ring buffer (`telemetry/state.js`).
+- **Availability.** `available: false` with `telemetry_inactive` when the
+  telemetry pipeline is off, or `insufficient_samples` below
+  `RAYERN_TELEMETRY_MIN_SAMPLES` inside the observation window.
+- **To make it measurable.** Set `OTEL_ENABLED=true` on the Rayern API, let it
+  observe the minimum sample count, then sync a snapshot. The threshold and
+  window must not be reduced to force a value.
 
-- `telemetry_inactive` — the telemetry pipeline is not active in this
-  deployment (OTEL disabled / not configured);
-- `insufficient_samples` — fewer than `RAYERN_TELEMETRY_MIN_SAMPLES` requests
-  were observed inside `RAYERN_TELEMETRY_WINDOW_MINUTES`.
+## 12. Synthetic monitoring
 
-To make it measurable: set `OTEL_ENABLED=true` (and the OTEL exporter
-configuration) on the Rayern API, keep the service running long enough to
-collect the minimum sample count, and let one snapshot sync. Neither the
-threshold nor the window should be reduced to force a value.
+**Status: Blocked by configuration. The probe script exists, no schedule runs
+it.**
 
-## 8. Synthetic monitoring
+- `server/scripts/synthetic-monitor.mjs` probes the deployed API and persists
+  results (`syntheticchecks`); the dashboard only displays what it recorded.
+- Required: `RAYERN_API_BASE_URL`, `MONGODB_URI` and a schedule.
+- **No schedule exists.** The retired Render scheduler is gone, and the GitHub
+  Actions workflow only triggers the dashboard snapshot. The probe is therefore
+  not continuous monitoring, and no historical uptime percentage is claimed.
+- This is a separate concern from snapshot scheduling (§13) and does not
+  reintroduce a second snapshot scheduler.
 
-**Status: Blocked by configuration. The probe script exists.**
+## 13. Snapshot scheduling (architecture)
 
-- `server/scripts/synthetic-monitor.mjs` exists and probes the deployed API;
-  results persist to MongoDB (`syntheticchecks`) and are served to the
-  dashboard through Rayern's internal synthetic endpoint.
-- Required to run it: `RAYERN_API_BASE_URL`, `MONGODB_URI`, and a schedule.
-- No scheduler currently runs it: the Render scheduler is retired and the
-  GitHub Actions workflow only triggers the dashboard snapshot.
-- The dashboard therefore reports "no synthetic checks recorded" — which is an
-  honest statement about missing execution, not a healthy system.
-
-## 9. Snapshot scheduling (architecture)
-
-Scheduled triggering is owned by **GitHub Actions**:
+**Status: Implemented. One authoritative scheduler.**
 
 ```
-GitHub Actions (cron)
-  → Rayern GET /internal/dashboard-wakeup?wait=true
-  → Rayern generates the snapshot
-  → Dashboard POST /internal/dashboard/rayern-snapshot (ingestion)
+GitHub Actions (NorthWorth/Rayern-backend, every 2h)
+  → Rayern POST /internal/dashboard-wakeup
+  → Rayern generates the aggregate snapshot
+  → Dashboard POST /internal/dashboard/rayern-snapshot   (ingestion, unchanged)
+  → Dashboard PostgreSQL, then local reads only
 ```
 
-- The legacy Render scheduler is retired; its stored 503 is history and is not
-  displayed as a current failure.
-- The legacy pull transport is retired; pull rows are preserved as history and
-  are excluded from current push health (health is scoped to
-  `currentTransport`).
-- GitHub Actions' **execution status is not integrated** with the dashboard, so
-  it is reported once as "not connected / not measured". A workflow that exists
-  is not treated as healthy execution, and a successful wake-up response is not
-  treated as proof that the dashboard has fresh data — snapshot freshness is
-  the authoritative signal.
+- The independent `scheduler/` service, its `/system/scheduler` proxy, its
+  environment variables (`SCHEDULER_*`, `RAYERN_WAKEUP_ENDPOINT`,
+  `RAYERN_WAKEUP_INTERVAL_MS`, `RAYERN_TRIGGER_TIMEOUT_MS`,
+  `RAYERN_DASHBOARD_WAKE_SCHEDULER`) and the in-process wake loop were
+  **removed**. The dashboard cannot trigger Rayern.
+- Snapshot ingestion, validation, idempotency, out-of-order protection,
+  per-source receipts and the wake-up endpoint contract are unchanged and still
+  covered by tests.
+- The dashboard reports `scheduling.triggerOwner: "github-actions"` with
+  `connected: false`, `verified: false`. Workflow status is **not** integrated,
+  so it is reported as unmeasured — never healthy or failing.
+- The GitHub Actions workflow in `NorthWorth/Rayern-backend` was **not**
+  modified, deleted or replaced by this change.
+- Snapshot freshness (`/rayern/snapshot-status`, per-source receipts) remains
+  the authoritative signal that the schedule is actually delivering data.
 
-## 10. Diagnostic retention and clearing
+## 14. Diagnostic retention and clearing
 
 Two independent stores, cleared separately (both audited):
 
@@ -195,3 +358,23 @@ Two independent stores, cleared separately (both audited):
 Bulk clearing requires an explicit second confirmation in the UI and a
 `before` cutoff in the API; neither endpoint can touch snapshot data, analytics,
 accounts, subscriptions, service health or audit rows.
+
+---
+
+## Summary
+
+| Metric | State | Remaining dependency |
+| --- | --- | --- |
+| Acquisition sources | Implemented | — |
+| Onboarding completion | Implemented | — |
+| Activation | Implemented, verified | **Product approval** |
+| Funnel retained stage | Blocked | **Product decision** (§4) |
+| Weekly cohort retention | Implemented, verified | **Product approval** of the activity set |
+| Day-N retention | Implemented, verified | **Product approval** of the exact-day window |
+| DAU / WAU / MAU | Implemented, verified | **Product approval** (incl. whether logins count) |
+| Activity instrumentation | Implemented (+2 event types) | Observation time |
+| Module adoption (7) | Implemented, verified | — |
+| Follow-up adoption | Blocked | **Persistence + product approval** (§10) |
+| Endpoint health | Blocked by configuration | `OTEL_ENABLED=true` + samples |
+| Synthetic monitoring | Blocked by configuration | An external probe schedule |
+| Snapshot scheduling | Implemented (GitHub Actions only) | Workflow status intentionally not integrated |
