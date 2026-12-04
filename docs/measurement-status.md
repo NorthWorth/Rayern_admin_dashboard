@@ -292,6 +292,10 @@ Until that exists, the dashboard reports Follow-ups as unavailable with
 model without a UI write path would produce a fabricated zero, so it is left as
 a product decision rather than implemented speculatively.
 
+The full investigation (existing models, what is persisted vs derived, whether
+an existing model can be extended, and the smallest safe implementation plan)
+is in [`follow-up-gap-analysis.md`](./follow-up-gap-analysis.md).
+
 ## 11. Endpoint health (`endpointHealth`)
 
 **Status: Blocked by configuration / observation. No threshold was lowered.**
@@ -361,6 +365,109 @@ accounts, subscriptions, service health or audit rows.
 
 ---
 
+## 15. Qualified engagement (weighted score → qualification)
+
+**Status: Implemented and verified — Provisional. Weights, caps and the daily
+threshold are NOT product-approved.**
+
+This is a **second, stricter** definition reported alongside §7. It does not
+replace, rename or recalculate `engagement.dau/wau/mau`, which keep counting
+any recorded event.
+
+### 15.1 Pipeline
+
+1. `activityevents` are aggregated per (owner, UTC day, event type, entity).
+2. **De-duplication.** Repeated events for the same entity on the same day
+   count once. Anonymous repetitions (no entity id, e.g. logins) collapse to a
+   single occurrence.
+3. **Per-type daily caps** bound repetition (bulk-created tasks cannot manufacture consistency).
+4. **Score** = Σ weight × capped count for the day.
+5. **Qualification** = score ≥ daily threshold.
+6. **Persistence.** One `engagementdaily` row per (owner, day) stores the raw
+   counts, the de-duplicated counts, the capped counts, the score and the
+   definition version. Re-weighting recomputes the score from those stored
+   counts, so changing weights never loses history.
+
+### 15.2 Provisional weights (points per event)
+
+| Event | Weight | Daily cap | Rationale |
+| --- | --- | --- | --- |
+| `user.logged_in` | 1 | 1 | Passive; alone it must never qualify a day |
+| `client.created` | 5 | 5 | Core product outcome |
+| `project.created` | 5 | 5 | Core product outcome |
+| `project.completed` | 5 | 3 | Delivered outcome |
+| `task.created` | 2 | 10 | Supporting work |
+| `task.completed` | 3 | 10 | Real progress |
+| `lead.created` | 3 | 10 | Pipeline work |
+| `meeting.created` | 2 | 5 | Planning |
+| `meeting.completed` | 4 | 5 | Customer-facing work |
+| `document.uploaded` | 2 | 5 | Supporting work |
+| `deliverable.created` | 3 | 5 | Deliverable work |
+| `deliverable.submitted` | 4 | 5 | Review workflow |
+| `subscription.activated` | 5 | 1 | Commercial action |
+| `user.registered`, `user.signup_intent`, `user.onboarding_completed`, `user.first_*` | 0 | — | Activation/funnel events are not recurring engagement |
+
+Default cap for an unlisted type: 5. **Daily threshold: 5 points** — one
+client/project creation qualifies a day; a login cannot.
+
+### 15.3 Qualification rules
+
+- **DAU** — unique users whose score on the current UTC day ≥ 5.
+- **WAU** — unique users qualifying on **at least 3 days** in the current
+  **Monday–Sunday** UTC week.
+- **MAU** — unique users qualifying on **at least 15 days** in the current
+  UTC calendar month.
+- Each user is counted **once per period**, regardless of event volume.
+
+Monthly bands (over registered accounts, one band each): 0–14 below threshold,
+15–19 qualified, 20–24 highly consistent, 25+ very consistent.
+
+### 15.4 Reporting
+
+`engagement.qualifiedEngagement` in the snapshot, shown on *Retention &
+engagement*: registered users, qualified DAU/WAU/MAU, qualification rates
+(share of registered users), monthly bands for the current and previous month,
+and previous-period comparisons (previous day / week / month). Every period
+carries `provisional` plus a reason: `calendar_period_in_progress` or
+`instrumentation_coverage_starts_inside_period`.
+
+### 15.5 Timezone
+
+All boundaries are **UTC**. Rayern stores no per-user timezone, so a user's
+"day" is their UTC day. This shifts the boundary for users far from UTC and is
+a known limitation, not a hidden assumption.
+
+### 15.6 Historical-data limitations
+
+- History is forward-only: `activityevents` began at instrumentation start and
+  expires after **180 days**, so a full recomputation can never reach further
+  back. The first rollup backfills everything the stream still holds.
+- Day scores are recomputed for the last two days on each snapshot; an event
+  arriving later than that would not be re-scored.
+- Counts are owner-only: anonymous beacons and webhook-driven events without an
+  owner never qualify a day.
+- Registered users is the denominator, so a brand-new account lowers rates
+  until it qualifies — intended, and marked provisional while the period runs.
+
+### 15.7 Unresolved decisions (need product approval)
+
+1. The weight table above (relative importance of login vs. action).
+2. The daily threshold of 5 points.
+3. The 3-day WAU and 15-day MAU rules, and the 20/25 band boundaries.
+4. Whether logins should count at all, and whether caps should be per type or
+   per workspace.
+5. Whether the denominator should be all registered users or only accounts
+   active in the period.
+
+### 15.8 Verification
+
+`server/scripts/engagement-smoke.mjs` (**14 checks**) runs the real app against
+an in-memory database and asserts: login-only days never qualify; a single
+core action does; repeated same-entity events count once; the per-type cap
+bounds repetition; WAU/MAU day-count rules; band placement is exhaustive and
+disjoint; daily scores persist with their counts; re-weighting re-scores stored
+history; and the existing general-activity DAU/WAU/MAU are unchanged.
+
 ## Summary
 
 | Metric | State | Remaining dependency |
@@ -371,7 +478,8 @@ accounts, subscriptions, service health or audit rows.
 | Funnel retained stage | Blocked | **Product decision** (§4) |
 | Weekly cohort retention | Implemented, verified | **Product approval** of the activity set |
 | Day-N retention | Implemented, verified | **Product approval** of the exact-day window |
-| DAU / WAU / MAU | Implemented, verified | **Product approval** (incl. whether logins count) |
+| DAU / WAU / MAU (general activity) | Implemented, verified | **Product approval** (incl. whether logins count) |
+| Qualified engagement (weighted DAU/WAU/MAU + bands) | Implemented, verified | **Product approval** of weights, threshold and band rules (§15) |
 | Activity instrumentation | Implemented (+2 event types) | Observation time |
 | Module adoption (7) | Implemented, verified | — |
 | Follow-up adoption | Blocked | **Persistence + product approval** (§10) |

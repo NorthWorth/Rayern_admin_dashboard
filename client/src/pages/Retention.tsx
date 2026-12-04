@@ -12,15 +12,16 @@ import { platformMetricsService } from '../services/platformMetrics'
 import { rayernService } from '../services/rayern'
 import { groupByMonth, summariseTrend, completeDailySeries } from '../lib/period'
 import { formatDate, formatCount, formatNumber, rayernReasonText, timeAgo, titleCase } from '../lib/utils'
+import type { QualifiedEngagementBlock } from '../lib/types'
 
 /**
  * Retention & engagement.
  *
- * Meaningful activity is not instrumented in Rayern or the dashboard, so
- * DAU/WAU/MAU, day-N retention and returning-user rates are reported as
- * unavailable with the exact instrumentation they need. The page shows what
- * *is* verifiable — registration cohort sizes — clearly labelled as cohort
- * size, never as retention.
+ * Two distinct engagement definitions are shown and never merged:
+ *  - general activity: distinct owners with ≥1 event (the original DAU/WAU/MAU);
+ *  - qualified engagement: weighted daily score → qualification → DAU/WAU/MAU,
+ *    reported provisionally until its weights and threshold are approved.
+ * Anything Rayern does not report stays "—" with the reason, never a 0.
  */
 export function RetentionPage() {
   const [period, setPeriod] = useState<7 | 30 | 90>(30)
@@ -29,6 +30,7 @@ export function RetentionPage() {
   usePageRefresh([metricsQ, instQ])
 
   const engagement = instQ.data?.blocks.engagement ?? null
+  const qualified = engagement?.qualified ?? null
   const dayN = instQ.data?.analytics?.retention ?? null
   const ttfa = instQ.data?.analytics?.timeToFirstActivity ?? null
   const engagementReceived = instQ.data?.received.includes('engagement') ?? false
@@ -96,6 +98,9 @@ export function RetentionPage() {
           </>
         )}
       </div>
+
+      {/* ---- Qualified engagement (weighted score → qualification) --------- */}
+      <QualifiedEngagementCard qualified={qualified} loading={instQ.loading} error={instQ.error} />
 
       {/* ---- Authoritative day-N retention (Rayern `retention` block) ------- */}
       <Card>
@@ -417,8 +422,9 @@ export function RetentionPage() {
         <CardBody>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
             {[
-              ['Meaningful activity (proposed)', 'A product outcome such as creating a client or advancing a project — not a login and not a page view.'],
-              ['DAU / WAU / MAU', 'Distinct owners with ≥1 activity event in the last 1/7/30 UTC days (Rayern `engagement` block).'],
+              ['General activity (DAU / WAU / MAU)', 'Distinct owners with ≥1 activity event in the last 1/7/30 UTC days (Rayern `engagement` block). Logins count here.'],
+              ['Qualified engagement (provisional)', 'Weighted daily score with entity de-duplication and daily caps: DAU = threshold met today, WAU = 3+ qualifying days in a Mon–Sun week, MAU = 15+ qualifying days in a month. Weights and threshold are not yet product-approved.'],
+              ['Engagement bands', 'Registered accounts split by qualifying days in the calendar month: 0–14 below threshold, 15–19 qualified, 20–24 highly consistent, 25+ very consistent. Each account is counted once.'],
               ['Day-N retention', 'Share of a registration cohort returning the following week; immature cohorts show “—” until the window elapses.'],
               ['Reporting timezone', 'UTC for every boundary, matching how the backend buckets dates.'],
             ].map(([term, def]) => (
@@ -441,5 +447,171 @@ export function RetentionPage() {
         selected window is shown on the <span className="font-medium text-ink-700">Acquisition</span> page.
       </div>
     </div>
+  )
+}
+
+/**
+ * Qualified engagement: weighted daily score → daily qualification →
+ * DAU / WAU / MAU, plus monthly engagement bands.
+ *
+ * Deliberately separate from the general-activity DAU/WAU/MAU above: this is
+ * a stricter second definition, and every figure is marked provisional until
+ * the weights and threshold are product-approved.
+ */
+function QualifiedEngagementCard({
+  qualified,
+  loading,
+  error,
+}: {
+  qualified: QualifiedEngagementBlock | null
+  loading: boolean
+  error: string | null
+}) {
+  const metricDelta = (metric: QualifiedEngagementBlock['dau']) => {
+    if (!metric || metric.value === null || metric.previousValue === null) return null
+    return { absolute: metric.value - metric.previousValue, pct: metric.deltaPct }
+  }
+
+  const metricSub = (metric: QualifiedEngagementBlock['dau'], periodLabel: string) => {
+    if (!metric) return periodLabel
+    const rate = metric.ratePct === null ? 'rate unavailable' : `${metric.ratePct.toFixed(1)}% of registered users`
+    return `${rate} · ${periodLabel}`
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Qualified engagement"
+        subtitle="Weighted daily engagement score with entity de-duplication and per-type daily caps — a stricter definition than the activity counts above"
+        actions={<Badge tone="amber">Provisional definition</Badge>}
+      />
+      <CardBody className="space-y-4">
+        {loading ? (
+          <LoadingBlock rows={4} />
+        ) : qualified === null ? (
+          <UnavailablePanel
+            title="Qualified engagement"
+            reason={
+              error
+                ? `Instrumentation could not be loaded: ${error}`
+                : 'This snapshot does not include Rayern’s qualified-engagement block yet.'
+            }
+            required="Rayern’s `engagement.qualifiedEngagement` block (weighted daily scores persisted in `engagementdaily`)."
+          />
+        ) : !qualified.available ? (
+          <UnavailablePanel
+            title="Qualified engagement"
+            reason={rayernReasonText(qualified.reason)}
+            required="Per-user activity days. Nothing is shown until real qualifying activity exists — no counts are estimated."
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <KpiCard
+                label="Registered users"
+                value={formatCount(qualified.registeredUsers)}
+                sub="Denominator for every qualification rate"
+              />
+              <KpiCard
+                label="Qualified DAU"
+                value={formatCount(qualified.dau?.value ?? null)}
+                sub={metricSub(qualified.dau, 'today (UTC)')}
+                delta={metricDelta(qualified.dau)}
+                note={qualified.dau?.provisional ? 'Day in progress — provisional' : undefined}
+              />
+              <KpiCard
+                label="Qualified WAU"
+                value={formatCount(qualified.wau?.value ?? null)}
+                sub={metricSub(qualified.wau, `${qualified.wauMinDays ?? 3}+ qualifying days · Mon–Sun week`)}
+                delta={metricDelta(qualified.wau)}
+                note={qualified.wau?.provisional ? 'Week in progress — provisional' : undefined}
+              />
+              <KpiCard
+                label="Qualified MAU"
+                value={formatCount(qualified.mau?.value ?? null)}
+                sub={metricSub(qualified.mau, `${qualified.mauMinDays ?? 15}+ qualifying days · calendar month`)}
+                delta={metricDelta(qualified.mau)}
+                note={qualified.mau?.provisional ? 'Month in progress — provisional' : undefined}
+              />
+            </div>
+
+            <MetricNote>
+              A day qualifies at {qualified.dailyThreshold ?? '—'} weighted points. Login alone scores 1 point and can never
+              qualify a day; repeated events for the same record count once and each event type is capped per day. One user is
+              counted once per period. Comparison arrows use the previous day / Monday–Sunday week / calendar month.
+              Timezone: {qualified.timezone ?? 'UTC'}.
+            </MetricNote>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {[qualified.monthlyBands?.current ?? null, qualified.monthlyBands?.previous ?? null].map((period, index) => (
+                <div key={period?.month ?? `period-${index}`} className="rounded-lg border border-ink-200 bg-white p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-medium text-ink-800">
+                      {period?.month ? `Engagement bands · ${period.month}` : index === 0 ? 'Engagement bands · current month' : 'Engagement bands · previous month'}
+                    </p>
+                    {period ? (
+                      <Badge tone={period.provisional ? 'amber' : 'green'}>
+                        {period.provisional ? 'Provisional' : 'Complete'}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {period === null ? (
+                    <p className="mt-2 text-xs text-ink-500">No band data in this snapshot.</p>
+                  ) : (
+                    <>
+                      <table className="mt-2 w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-ink-200 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+                            <th scope="col" className="py-1.5">Band</th>
+                            <th scope="col" className="py-1.5 text-right">Users</th>
+                            <th scope="col" className="py-1.5 text-right">Share</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {period.bands.map((band) => (
+                            <tr key={band.key} className="border-b border-ink-100 last:border-0">
+                              <td className="py-1.5 text-ink-700">
+                                {band.label}
+                                <span className="ml-1 text-[11px] text-ink-400">
+                                  {band.minDays ?? 0}–{band.maxDays ?? '∞'} days
+                                </span>
+                              </td>
+                              <td className="py-1.5 text-right tabular-nums text-ink-800">{formatCount(band.users)}</td>
+                              <td className="py-1.5 text-right tabular-nums text-ink-600">
+                                {band.sharePct === null ? '—' : `${band.sharePct.toFixed(1)}%`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+                        {period.registeredUsers === null
+                          ? 'Denominator not reported.'
+                          : `${formatCount(period.registeredUsers)} registered accounts as the denominator · ${formatCount(period.elapsedDays)} of ${formatCount(period.daysInMonth)} days elapsed.`}
+                        {period.provisional
+                          ? ` Provisional: ${
+                              period.provisionalReason === 'instrumentation_coverage_starts_inside_period'
+                                ? 'instrumentation coverage starts inside this period'
+                                : 'the period has not finished'
+                            }.`
+                          : ''}
+                      </p>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <MetricNote>
+              Bands count each registered account once by how many days it qualified in the month (0–14 below threshold,
+              15–19 qualified, 20–24 highly consistent, 25+ very consistent). A newly registered account has fewer possible
+              qualifying days, so a month that is still running is marked provisional rather than compared with a full one.
+              Weights are provisional: {Object.entries(qualified.weights ?? {}).map(([type, weight]) => `${type} ${weight}`).join(' · ') || 'not reported'}.
+              {qualified.definitionVersion ? ` Definition ${qualified.definitionVersion}.` : ''}
+            </MetricNote>
+          </>
+        )}
+      </CardBody>
+    </Card>
   )
 }

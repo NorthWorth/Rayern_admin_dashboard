@@ -184,6 +184,60 @@ export interface EngagementCohort {
   mature: boolean
 }
 
+export interface QualifiedEngagementMetricDto {
+  value: number | null
+  denominator: number | null
+  ratePct: number | null
+  previousValue: number | null
+  deltaPct: number | null
+  rule: string | null
+  periodStart: string | null
+  periodEnd: string | null
+  /** True while the calendar period is incomplete or instrumentation coverage starts inside it. */
+  provisional: boolean
+  provisionalReason: string | null
+}
+
+export interface QualifiedEngagementBandDto {
+  key: string
+  label: string
+  minDays: number | null
+  maxDays: number | null
+  users: number | null
+  sharePct: number | null
+}
+
+export interface QualifiedEngagementBandsDto {
+  month: string | null
+  elapsedDays: number | null
+  daysInMonth: number | null
+  registeredUsers: number | null
+  provisional: boolean
+  provisionalReason: string | null
+  bands: QualifiedEngagementBandDto[]
+}
+
+export interface QualifiedEngagementDto {
+  available: boolean
+  /** `no_activity_data_yet` | `qualified_engagement_failed` | `not_reported` | null */
+  reason: string | null
+  definitionVersion: string | null
+  provisional: boolean
+  timezone: string | null
+  registeredUsers: number | null
+  dailyThreshold: number | null
+  wauMinDays: number | null
+  mauMinDays: number | null
+  dau: QualifiedEngagementMetricDto | null
+  wau: QualifiedEngagementMetricDto | null
+  mau: QualifiedEngagementMetricDto | null
+  monthlyBands: { current: QualifiedEngagementBandsDto | null; previous: QualifiedEngagementBandsDto | null } | null
+  daily: Array<{ date: string; qualifiedUsers: number | null; registeredUsers: number | null; qualificationRatePct: number | null }>
+  weights: Record<string, number> | null
+  caps: Record<string, number> | null
+  limitations: string[]
+}
+
 export interface EngagementDto {
   available: boolean
   /** `no_activity_data_yet` | `not_reported` | `unrecognised_shape` | null */
@@ -193,6 +247,12 @@ export interface EngagementDto {
   mau: number | null
   dailyActiveUsers: Array<{ date: string; count: number | null }>
   cohorts: EngagementCohort[]
+  /**
+   * Separate, stricter definition (weighted daily score → qualification).
+   * Additive: `dau`/`wau`/`mau` above remain the general-activity counts and
+   * are never recomputed from this block.
+   */
+  qualified: QualifiedEngagementDto | null
 }
 
 export interface InstrumentationDto {
@@ -736,6 +796,141 @@ export function normalizeMarketingConsent(raw: Record<string, unknown>): Marketi
 
 /* ------------------------------ engagement ------------------------------ */
 
+function readProvisional(row: Record<string, unknown> | null, period: Record<string, unknown> | null): boolean {
+  // Absent means provisional: the dashboard never claims a period is final
+  // unless Rayern explicitly says so.
+  return readBool(row, ['provisional']) ?? readBool(period, ['provisional']) ?? true
+}
+
+function normalizeQualifiedMetric(raw: unknown): QualifiedEngagementMetricDto | null {
+  const row = asObject(raw)
+  if (!row) return null
+
+  const period = asObject(row.period)
+  const previous = asObject(row.previousPeriod)
+
+  return {
+    value: readNumber(row, ['value', 'users', 'count']),
+    denominator: readNumber(row, ['denominator', 'registeredUsers']),
+    ratePct: readNumber(row, ['ratePct', 'qualificationRatePct']),
+    previousValue: readNumber(previous, ['value']) ?? readNumber(row, ['previousValue']),
+    deltaPct: readNumber(previous, ['deltaPct']) ?? readNumber(row, ['deltaPct']),
+    rule: readString(row, ['rule']),
+    periodStart: readString(period, ['start']),
+    periodEnd: readString(period, ['end']),
+    provisional: readProvisional(row, period),
+    provisionalReason:
+      readString(row, ['provisionalReason']) ?? readString(period, ['provisionalReason']),
+  }
+}
+
+function normalizeQualifiedBands(raw: unknown): QualifiedEngagementBandsDto | null {
+  const row = asObject(raw)
+  if (!row) return null
+
+  const bands: QualifiedEngagementBandDto[] = []
+  for (const entry of asArray(row.bands) ?? []) {
+    const band = asObject(entry)
+    if (!band) continue
+    bands.push({
+      key: readString(band, ['key']) ?? 'unknown',
+      label: readString(band, ['label']) ?? 'Unlabelled band',
+      minDays: readNumber(band, ['minDays']),
+      maxDays: readNumber(band, ['maxDays']),
+      users: readNumber(band, ['users']),
+      sharePct: readNumber(band, ['sharePct']),
+    })
+  }
+
+  return {
+    month: readString(row, ['month']),
+    elapsedDays: readNumber(row, ['elapsedDays']),
+    daysInMonth: readNumber(row, ['daysInMonth']),
+    registeredUsers: readNumber(row, ['registeredUsers']),
+    provisional: readProvisional(row, null),
+    provisionalReason: readString(row, ['provisionalReason']),
+    bands,
+  }
+}
+
+/**
+ * Qualified engagement — a separate, stricter definition reported alongside
+ * (never inside) the general-activity DAU/WAU/MAU. Values are passed through
+ * exactly as Rayern reported them: missing/null stays null, and a period is
+ * marked provisional unless Rayern says it is complete.
+ */
+export function normalizeQualifiedEngagement(raw: unknown): QualifiedEngagementDto | null {
+  const row = asObject(raw)
+  if (!row) return null
+
+  const bands = asObject(row.monthlyBands)
+
+  const daily: Array<{
+    date: string
+    qualifiedUsers: number | null
+    registeredUsers: number | null
+    qualificationRatePct: number | null
+  }> = []
+
+  for (const entry of asArray(row.daily) ?? []) {
+    const day = asObject(entry)
+    if (!day) continue
+    const date = readString(day, ['date', 'day'])
+    if (!date) continue
+    daily.push({
+      date,
+      qualifiedUsers: readNumber(day, ['qualifiedUsers', 'users', 'count']),
+      registeredUsers: readNumber(day, ['registeredUsers']),
+      qualificationRatePct: readNumber(day, ['qualificationRatePct', 'ratePct']),
+    })
+  }
+
+  const weights = asObject(row.weights)
+  const caps = asObject(row.caps)
+  const numericWeights: Record<string, number> | null = weights
+    ? Object.fromEntries(
+        Object.entries(weights).filter((entry): entry is [string, number] => typeof entry[1] === 'number')
+      )
+    : null
+  const numericCaps: Record<string, number> | null = caps
+    ? Object.fromEntries(
+        Object.entries(caps).filter((entry): entry is [string, number] => typeof entry[1] === 'number')
+      )
+    : null
+
+  const limitations: string[] = []
+  for (const entry of asArray(row.limitations) ?? []) {
+    if (typeof entry === 'string') limitations.push(entry)
+  }
+
+  const available = readBool(row, ['available']) ?? false
+
+  return {
+    available,
+    reason: readString(row, ['reason']),
+    definitionVersion: readString(row, ['definitionVersion']),
+    provisional: readBool(row, ['provisional']) ?? true,
+    timezone: readString(row, ['timezone']),
+    registeredUsers: readNumber(row, ['registeredUsers']),
+    dailyThreshold: readNumber(row, ['dailyThreshold']),
+    wauMinDays: readNumber(row, ['wauMinDays']),
+    mauMinDays: readNumber(row, ['mauMinDays']),
+    dau: normalizeQualifiedMetric(row.dau),
+    wau: normalizeQualifiedMetric(row.wau),
+    mau: normalizeQualifiedMetric(row.mau),
+    monthlyBands: bands
+      ? {
+          current: normalizeQualifiedBands(bands.current),
+          previous: normalizeQualifiedBands(bands.previous),
+        }
+      : null,
+    daily,
+    weights: numericWeights,
+    caps: numericCaps,
+    limitations,
+  }
+}
+
 export function normalizeEngagement(raw: Record<string, unknown>): EngagementDto {
   const reportedReason = readString(raw, ['reason', 'unavailableReason'])
   const explicitAvailable = readBool(raw, ['available'])
@@ -788,6 +983,7 @@ export function normalizeEngagement(raw: Record<string, unknown>): EngagementDto
     mau,
     dailyActiveUsers: daily,
     cohorts,
+    qualified: normalizeQualifiedEngagement(raw.qualifiedEngagement),
   }
 }
 

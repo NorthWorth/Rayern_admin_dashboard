@@ -688,6 +688,68 @@ export interface EngagementCohort {
   mature: boolean
 }
 
+export interface QualifiedEngagementMetric {
+  value: number | null
+  denominator: number | null
+  ratePct: number | null
+  previousValue: number | null
+  deltaPct: number | null
+  rule: string | null
+  periodStart: string | null
+  periodEnd: string | null
+  /** True while the calendar period is incomplete or coverage starts inside it. */
+  provisional: boolean
+  provisionalReason: string | null
+}
+
+export interface QualifiedEngagementBand {
+  key: string
+  label: string
+  minDays: number | null
+  maxDays: number | null
+  users: number | null
+  sharePct: number | null
+}
+
+export interface QualifiedEngagementBands {
+  month: string | null
+  elapsedDays: number | null
+  daysInMonth: number | null
+  registeredUsers: number | null
+  provisional: boolean
+  provisionalReason: string | null
+  bands: QualifiedEngagementBand[]
+}
+
+/**
+ * Qualified engagement — a separate, stricter definition reported alongside
+ * the general-activity counts in `EngagementBlock`, never merged into them.
+ */
+export interface QualifiedEngagementBlock {
+  available: boolean
+  reason: string | null
+  definitionVersion: string | null
+  provisional: boolean
+  timezone: string | null
+  registeredUsers: number | null
+  dailyThreshold: number | null
+  wauMinDays: number | null
+  mauMinDays: number | null
+  dau: QualifiedEngagementMetric | null
+  wau: QualifiedEngagementMetric | null
+  mau: QualifiedEngagementMetric | null
+  monthlyBands: { current: QualifiedEngagementBands | null; previous: QualifiedEngagementBands | null } | null
+  daily: Array<{
+    date: string
+    qualifiedUsers: number | null
+    registeredUsers: number | null
+    qualificationRatePct: number | null
+  }>
+  weights: Record<string, number> | null
+  caps: Record<string, number> | null
+  limitations: string[]
+}
+
 export interface EngagementBlock {
   available: boolean
   reason: string | null
@@ -696,6 +758,7 @@ export interface EngagementBlock {
   mau: number | null
   dailyActiveUsers: Array<{ date: string; count: number | null }>
   cohorts: EngagementCohort[]
+  qualified: QualifiedEngagementBlock | null
 }
 
 export interface ModuleAdoptionRow {
