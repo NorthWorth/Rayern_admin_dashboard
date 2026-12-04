@@ -41,7 +41,10 @@ export function ActivityPage() {
   const [actorKind, setActorKind] = useState<AuditActorKind | 'all'>('all')
   const debouncedSearch = useDebouncedValue(search)
 
-  const q = useQuery(() => auditService.list({ search: debouncedSearch, actorKind }))
+  // The filter values are query dependencies: without them the fetch ran once
+  // and every later filter change only redrew the controls, leaving the same
+  // unfiltered list on screen.
+  const q = useQuery(() => auditService.list({ search: debouncedSearch, actorKind }), [debouncedSearch, actorKind])
   usePageRefresh([q])
 
   const events = q.data ?? []

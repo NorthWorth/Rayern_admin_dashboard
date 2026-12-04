@@ -128,6 +128,9 @@ router.get('/overview', async (_req, res, next) => {
         // workspace data is null (not a fabricated 0 total).
         totalWorkspaces: w?.totalWorkspaces ?? null,
         newWorkspaces30d: w?.newWorkspaces30d ?? null,
+        // Null when the newest snapshot carried no workspaces aggregate — a
+        // missing membership figure is unknown, never a measured 0 members.
+        avgMembersPerWorkspace: w?.avgMembersPerWorkspace ?? null,
         registrationsTrend: a.registrationsTrend,
         planBreakdown: orderPlans(planEntries),
         dataSource: 'rayern-sync' as const,
@@ -158,8 +161,12 @@ router.get('/overview', async (_req, res, next) => {
       `SELECT COUNT(*)::text AS count FROM accounts WHERE status = 'closed'`,
     )
 
-    const workspaceRows = await query<{ total: string }>(
-      `SELECT COUNT(*)::text AS total FROM workspaces`,
+    const workspaceRows = await query<{ total: string; new30d: string; avg_members: string }>(
+      `SELECT
+         COUNT(*)::text AS total,
+         COUNT(*) FILTER (WHERE created_at >= now() - interval '30 days')::text AS new30d,
+         COALESCE(ROUND(AVG(member_count)), 0)::text AS avg_members
+       FROM workspaces`,
     )
 
     const trendDays = Math.min(Math.max(config.registrationTrendDays, 7), 365)
@@ -189,7 +196,11 @@ router.get('/overview', async (_req, res, next) => {
       deletedAccounts30d: a.deleted30d,
       deletionRequestsPending: Number(pendingRows[0]?.count ?? 0),
       totalWorkspaces: Number(workspaceRows[0]?.total ?? 0),
-      newWorkspaces30d: 0,
+      newWorkspaces30d: Number(workspaceRows[0]?.new30d ?? 0),
+      avgMembersPerWorkspace:
+        Number(workspaceRows[0]?.total ?? 0) > 0
+          ? Number(workspaceRows[0]?.avg_members ?? 0)
+          : null,
       registrationsTrend: trendRows.map((r) => ({ date: r.day, count: Number(r.count) })),
       planBreakdown: orderPlans(planRows.map((r) => ({ plan: r.plan, count: Number(r.count) }))),
       dataSource: 'local-registry' as const,

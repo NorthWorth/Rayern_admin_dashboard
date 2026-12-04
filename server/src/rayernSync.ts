@@ -415,6 +415,8 @@ export const INSTRUMENTATION_KEYS = [
   'dependencyConfig',
   'syntheticMonitoring',
   'productAdoption',
+  'moduleAdoption',
+  'onboarding',
   'marketingConsent',
   'engagement',
 ] as const

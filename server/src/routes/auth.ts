@@ -6,7 +6,7 @@ import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import { z } from 'zod'
 import { query } from '../db'
-import { rateLimit, signAdminToken } from '../auth'
+import { rateLimit, requireAuth, signAdminToken } from '../auth'
 import { recordAudit } from '../audit'
 
 const router = Router()
@@ -47,5 +47,25 @@ router.post(
     }
   },
 )
+
+/**
+ * GET /auth/me — does this token still authenticate a dashboard admin?
+ *
+ * The SPA holds a JWT in localStorage; without a check, a revoked or expired
+ * token still renders protected routes until the first data request fails.
+ * This answers 401 (code UNAUTHENTICATED) / 403 for a token the guard rejects,
+ * so the shell can send the operator to the login view once, consistently.
+ * It exposes only the operator identity already present in the token.
+ */
+router.get('/me', requireAuth, (req, res) => {
+  const admin = req.admin
+  res.json({
+    operator: {
+      name: admin?.name ?? '',
+      email: admin?.email ?? '',
+      role: admin?.role ?? 'admin',
+    },
+  })
+})
 
 export default router

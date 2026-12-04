@@ -140,6 +140,32 @@ export interface ProductAdoptionDto {
   modules: ProductAdoptionModule[]
 }
 
+export interface OnboardingDto {
+  available: boolean
+  totalAccounts: number | null
+  completedAccounts: number | null
+  incompleteAccounts: number | null
+  completed30d: number | null
+  completionRatePct: number | null
+}
+
+export interface ModuleAdoptionModule {
+  module: string
+  label: string
+  workspacesUsing: number | null
+  eligibleWorkspaces: number | null
+  usagePct: number | null
+  /** False when the module has no authoritative record to count (e.g. follow-ups). */
+  available: boolean
+  reason: string | null
+}
+
+export interface ModuleAdoptionDto {
+  available: boolean
+  eligibleWorkspaces: number | null
+  modules: ModuleAdoptionModule[]
+}
+
 export interface MarketingConsentDto {
   totalRegisteredUsers: number | null
   optedIn: number | null
@@ -176,6 +202,8 @@ export interface InstrumentationDto {
   dependencyConfig: DependencyConfigDto | null
   syntheticMonitoring: SyntheticMonitoringDto | null
   productAdoption: ProductAdoptionDto | null
+  moduleAdoption: ModuleAdoptionDto | null
+  onboarding: OnboardingDto | null
   marketingConsent: MarketingConsentDto | null
   engagement: EngagementDto | null
 }
@@ -619,6 +647,68 @@ export function normalizeProductAdoption(raw: Record<string, unknown>): ProductA
   return { available: modules.length > 0, modules }
 }
 
+/* ------------------------- module adoption ------------------------------ */
+
+/**
+ * Module adoption: the share of workspaces that have used each module at least
+ * once. `available: false` with a reason is preserved per module, so one
+ * module without a data source (Rayern stores no follow-up records) is
+ * reported on its own instead of blanking the whole table.
+ */
+export function normalizeModuleAdoption(raw: Record<string, unknown>): ModuleAdoptionDto {
+  const eligibleWorkspaces = readNumber(raw, ['eligibleWorkspaces', 'workspaces', 'denominator'])
+  const rows = asArray(raw.modules) ?? asArray(raw.adoption) ?? []
+  const modules: ModuleAdoptionModule[] = []
+
+  for (const entry of rows) {
+    const row = asObject(entry)
+    if (!row) continue
+    const module = readString(row, ['module', 'key', 'name'])
+    if (!module) continue
+    const workspacesUsing = readNumber(row, ['workspacesUsing', 'workspaces', 'count', 'using'])
+    const available = row.available === false ? false : workspacesUsing !== null
+    modules.push({
+      module,
+      label: readString(row, ['label', 'name']) ?? module,
+      workspacesUsing,
+      eligibleWorkspaces: readNumber(row, ['eligibleWorkspaces']) ?? eligibleWorkspaces,
+      usagePct: readNumber(row, ['usagePct', 'pct', 'percentage']),
+      available,
+      reason: available ? null : (readString(row, ['reason']) ?? 'not_reported'),
+    })
+  }
+
+  return {
+    available: modules.some((m) => m.available),
+    eligibleWorkspaces,
+    modules,
+  }
+}
+
+/* ---------------------------- onboarding -------------------------------- */
+
+export function normalizeOnboarding(raw: Record<string, unknown>): OnboardingDto {
+  const totalAccounts = readNumber(raw, ['totalAccounts', 'total', 'accounts'])
+  const completedAccounts = readNumber(raw, ['completedAccounts', 'completed', 'complete'])
+  const reportedRate = readNumber(raw, ['completionRatePct', 'ratePct'])
+
+  return {
+    // Without a completed count there is no measurement to show — not a zero.
+    available: completedAccounts !== null,
+    totalAccounts,
+    completedAccounts,
+    incompleteAccounts:
+      readNumber(raw, ['incompleteAccounts', 'incomplete']) ??
+      (totalAccounts !== null && completedAccounts !== null ? totalAccounts - completedAccounts : null),
+    completed30d: readNumber(raw, ['completed30d']),
+    completionRatePct:
+      reportedRate ??
+      (totalAccounts !== null && totalAccounts > 0 && completedAccounts !== null
+        ? Math.round((completedAccounts / totalAccounts) * 10000) / 100
+        : null),
+  }
+}
+
 /* --------------------------- marketing consent -------------------------- */
 
 export function normalizeMarketingConsent(raw: Record<string, unknown>): MarketingConsentDto {
@@ -710,6 +800,8 @@ export interface RawBlocks {
   dependencyConfig?: Record<string, unknown> | null
   syntheticMonitoring?: Record<string, unknown> | null
   productAdoption?: Record<string, unknown> | null
+  moduleAdoption?: Record<string, unknown> | null
+  onboarding?: Record<string, unknown> | null
   marketingConsent?: Record<string, unknown> | null
   engagement?: Record<string, unknown> | null
 }
@@ -727,6 +819,8 @@ export function normalizeInstrumentation(raw: RawBlocks): InstrumentationDto {
     dependencyConfig: raw.dependencyConfig ? normalizeDependencyConfig(raw.dependencyConfig) : null,
     syntheticMonitoring: raw.syntheticMonitoring ? normalizeSynthetic(raw.syntheticMonitoring) : null,
     productAdoption: raw.productAdoption ? normalizeProductAdoption(raw.productAdoption) : null,
+    moduleAdoption: raw.moduleAdoption ? normalizeModuleAdoption(raw.moduleAdoption) : null,
+    onboarding: raw.onboarding ? normalizeOnboarding(raw.onboarding) : null,
     marketingConsent: raw.marketingConsent ? normalizeMarketingConsent(raw.marketingConsent) : null,
     engagement: raw.engagement ? normalizeEngagement(raw.engagement) : null,
   }

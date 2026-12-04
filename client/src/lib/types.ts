@@ -96,6 +96,8 @@ export interface PlatformMetricsOverview {
   /** null = the workspaces aggregate was not part of the newest snapshot. */
   totalWorkspaces: number | null
   newWorkspaces30d: number | null
+  /** null = membership was not reported (never rendered as 0 members). */
+  avgMembersPerWorkspace: number | null
   registrationsTrend: Array<{ date: string; count: number }>
   planBreakdown: Array<{ plan: Workspace['plan']; count: number }>
   /** Which source served these counts: synchronized Rayern aggregates or the local registry. */
@@ -739,6 +741,32 @@ export interface EngagementBlock {
   cohorts: EngagementCohort[]
 }
 
+export interface ModuleAdoptionRow {
+  module: string
+  label: string
+  workspacesUsing: number | null
+  eligibleWorkspaces: number | null
+  usagePct: number | null
+  /** False when the module has no authoritative record to count (e.g. follow-ups). */
+  available: boolean
+  reason: string | null
+}
+
+export interface ModuleAdoptionBlock {
+  available: boolean
+  eligibleWorkspaces: number | null
+  modules: ModuleAdoptionRow[]
+}
+
+export interface OnboardingBlock {
+  available: boolean
+  totalAccounts: number | null
+  completedAccounts: number | null
+  incompleteAccounts: number | null
+  completed30d: number | null
+  completionRatePct: number | null
+}
+
 export interface InstrumentationBlocks {
   funnel: FunnelBlock | null
   clientErrors: ClientErrorsBlock | null
@@ -746,6 +774,9 @@ export interface InstrumentationBlocks {
   dependencyConfig: DependencyConfigBlock | null
   syntheticMonitoring: SyntheticMonitoringBlock | null
   productAdoption: ProductAdoptionBlock | null
+  /** Optional: absent from snapshots produced before these blocks existed. */
+  moduleAdoption?: ModuleAdoptionBlock | null
+  onboarding?: OnboardingBlock | null
   marketingConsent: MarketingConsentBlock | null
   engagement: EngagementBlock | null
 }

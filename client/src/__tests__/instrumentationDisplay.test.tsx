@@ -44,6 +44,7 @@ import { rayernService } from '../services/rayern'
 import { systemService } from '../services/system'
 import { emailsService } from '../services/emails'
 import { SystemPage } from '../pages/System'
+import { ErrorsPage } from '../pages/Errors'
 import { EmailsPage } from '../pages/Emails'
 import { RefreshProvider } from '../hooks/usePageRefresh'
 import { ToastProvider } from '../components/ui/Toast'
@@ -342,7 +343,7 @@ describe('Emails — marketing consent (Rayern)', () => {
   })
 })
 
-describe('System — server-side Rayern sync diagnostics', () => {
+describe('Errors — server-side Rayern sync diagnostics', () => {
   const FAILURE = {
     id: 'd1',
     occurredAt: '2026-10-28T05:59:00.000Z',
@@ -374,7 +375,7 @@ describe('System — server-side Rayern sync diagnostics', () => {
       },
     })
 
-    renderPage(<SystemPage />)
+    renderPage(<ErrorsPage />)
 
     await waitFor(() => expect(screen.getByText('Rayern sync diagnostics')).toBeInTheDocument())
 
@@ -398,7 +399,7 @@ describe('System — server-side Rayern sync diagnostics', () => {
   })
 
   test('distinguishes "nothing failed" from "diagnostics unavailable"', async () => {
-    renderPage(<SystemPage />)
+    renderPage(<ErrorsPage />)
 
     await waitFor(() => expect(screen.getByText('No failed Rayern requests recorded')).toBeInTheDocument())
     expect(screen.getByText(/Only failures are stored/)).toBeInTheDocument()
@@ -407,7 +408,7 @@ describe('System — server-side Rayern sync diagnostics', () => {
   test('surfaces a diagnostics request failure instead of an empty list', async () => {
     vi.mocked(rayernService.syncDiagnostics).mockRejectedValue(new Error('diagnostics store unavailable'))
 
-    renderPage(<SystemPage />)
+    renderPage(<ErrorsPage />)
 
     await waitFor(() => expect(screen.getByText(/diagnostics store unavailable/)).toBeInTheDocument())
     expect(screen.queryByText('No failed Rayern requests recorded')).not.toBeInTheDocument()

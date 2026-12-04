@@ -175,6 +175,28 @@ export const rayernService = {
     return apiRequest<RayernSourcesResponse>('/rayern/sources')
   },
 
+  /**
+   * Removes one historical sync diagnostic. Only the diagnostics store is
+   * touched; snapshot data, service health and analytics are untouched.
+   */
+  async removeDiagnostic(id: string): Promise<number> {
+    if (USE_DEMO_DATA) return 0
+    const body = await apiRequest<{ deleted?: number }>(`/rayern/sync-diagnostics/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+    return body?.deleted ?? 1
+  },
+
+  /** Clears every diagnostic recorded before `before` (ISO timestamp). */
+  async clearDiagnostics(before: string): Promise<number> {
+    if (USE_DEMO_DATA) return 0
+    const body = await apiRequest<{ deleted?: number }>(
+      `/rayern/sync-diagnostics${buildQuery({ before })}`,
+      { method: 'DELETE' },
+    )
+    return body?.deleted ?? 0
+  },
+
   /** Retries exactly one source from the latest stored snapshot. */
   retrySource(source: string): Promise<{ ok: boolean; records: number; error: string | null; board: RayernSourcesResponse }> {
     if (USE_DEMO_DATA) {

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { NavLink, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { OverviewPage } from './pages/Overview'
-import { UsersPage } from './pages/Users'
-import { WorkspacesPage } from './pages/Workspaces'
+
 import { MetricsPage } from './pages/Metrics'
 import { RevenuePage } from './pages/Revenue'
 import { EmailsPage } from './pages/Emails'
@@ -23,7 +22,7 @@ import { Button } from './components/ui/Button'
 import { ToastProvider } from './components/ui/Toast'
 import { RefreshControl } from './components/RefreshControl'
 import { RefreshProvider } from './hooks/usePageRefresh'
-import { AUTH_EVENT, DEMO_MODE, session } from './lib/api'
+import { AUTH_EVENT, DEMO_MODE, HttpError, me, session } from './lib/api'
 import { clsx } from './lib/utils'
 
 interface NavItem {
@@ -52,8 +51,6 @@ const NAV: Array<{ section: string; items: NavItem[] }> = [
       { to: '/funnels', label: 'Funnels', icon: 'funnel' },
       { to: '/retention', label: 'Retention', icon: 'loop' },
       { to: '/adoption', label: 'Product adoption', icon: 'blocks' },
-      { to: '/users', label: 'Users', icon: 'users' },
-      { to: '/workspaces', label: 'Workspaces', icon: 'grid-small' },
     ],
   },
   {
@@ -138,9 +135,7 @@ const pageTitles: Record<string, { title: string; sub: string }> = {
   '/funnels': { title: 'Funnels', sub: 'Visitor to paid, stage by stage' },
   '/retention': { title: 'Retention & engagement', sub: 'Returning usage and cohort durability' },
   '/adoption': { title: 'Product adoption', sub: 'Which modules workspaces actually use' },
-  '/users': { title: 'Users', sub: 'Account administration — workspace contents are never accessible' },
-  '/workspaces': { title: 'Workspaces', sub: 'Aggregate workspace registrations' },
-  '/metrics': { title: 'Platform metrics', sub: 'Privacy-safe aggregate platform statistics' },
+  '/metrics': { title: 'Platform metrics', sub: 'Accounts, workspaces and growth — privacy-safe aggregates' },
   '/revenue': { title: 'Revenue', sub: 'MRR, ARR and subscription metrics reported by Rayern' },
   '/emails': { title: 'Email', sub: 'Composer, consent-gated campaigns and recipient selection' },
   '/activity': { title: 'Activity', sub: 'Administrative and system events over time' },
@@ -364,26 +359,72 @@ function NotFound() {
   )
 }
 
+type AuthState = 'checking' | 'authed' | 'anon'
+
 function AuthedApp() {
-  const [authed, setAuthed] = useState(() => DEMO_MODE || session.token() !== null)
+  // A token in localStorage is not proof of a live session: it may be expired
+  // or revoked. When one is present the shell asks the backend once
+  // (`GET /auth/me`) before rendering any protected route, so entering a URL
+  // directly (or reloading) cannot display protected pages on a dead token.
+  const [state, setState] = useState<AuthState>(() => {
+    if (DEMO_MODE) return 'authed'
+    return session.token() !== null ? 'checking' : 'anon'
+  })
   const [sessionExpired, setSessionExpired] = useState(false)
 
   useEffect(() => {
+    if (state !== 'checking') return
+    let cancelled = false
+    me()
+      .then(() => {
+        if (!cancelled) setState('authed')
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
+          // The backend rejected this token: end the session exactly once.
+          session.clear()
+          setSessionExpired(err.status === 401)
+          setState('anon')
+          return
+        }
+        // Backend unreachable or failing: infrastructure trouble must not sign
+        // the operator out. Render the console and let each page report its
+        // own error.
+        setState('authed')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [state])
+
+  useEffect(() => {
     const onAuthExpired = () => {
-      setAuthed(false)
+      // A genuine session end discards the token, so a reload cannot resurrect
+      // a session the server has already rejected.
+      session.clear()
+      setState('anon')
       setSessionExpired(true)
     }
     window.addEventListener(AUTH_EVENT, onAuthExpired)
     return () => window.removeEventListener(AUTH_EVENT, onAuthExpired)
   }, [])
 
-  if (!authed) {
+  if (state === 'checking') {
+    return (
+      <div className="flex h-screen items-center justify-center bg-ivory-100 text-sm text-ink-500">
+        Checking session…
+      </div>
+    )
+  }
+
+  if (state === 'anon') {
     return (
       <LoginPage
         expired={sessionExpired}
         onSuccess={() => {
           setSessionExpired(false)
-          setAuthed(true)
+          setState('authed')
         }}
       />
     )
@@ -394,7 +435,7 @@ function AuthedApp() {
       onSignOut={() => {
         session.clear()
         // Demo mode has no session to end — stay on the console.
-        setAuthed(DEMO_MODE)
+        setState(DEMO_MODE ? 'authed' : 'anon')
       }}
     />
   )
@@ -418,8 +459,10 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
             <Route path="/funnels" element={<FunnelsPage />} />
             <Route path="/retention" element={<RetentionPage />} />
             <Route path="/adoption" element={<AdoptionPage />} />
-            <Route path="/users" element={<UsersPage />} />
-            <Route path="/workspaces" element={<WorkspacesPage />} />
+            {/* Account and workspace directories were consolidated into
+                Platform metrics; old links land on the aggregates. */}
+            <Route path="/users" element={<Navigate to="/metrics" replace />} />
+            <Route path="/workspaces" element={<Navigate to="/metrics" replace />} />
             <Route path="/metrics" element={<MetricsPage />} />
             <Route path="/revenue" element={<RevenuePage />} />
             <Route path="/emails" element={<EmailsPage />} />

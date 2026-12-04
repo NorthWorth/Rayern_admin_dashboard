@@ -214,8 +214,12 @@ async function executeRequest<T>(
       // keep default message
     }
     const retryAfterSec = parseRetryAfter(res)
-    if (res.status === 401) {
-      // Token expired or revoked — notify the shell so it shows the login view.
+    // Only the dashboard's OWN session guard may end the session: it answers
+    // 401 with code UNAUTHENTICATED. A 401 from anywhere else (a proxied
+    // upstream, a Rayern service-account failure) is a failed request, not an
+    // expired login — treating every 401 as expiry signed the operator out of
+    // pages whose data is proxied while their session was perfectly valid.
+    if (res.status === 401 && code === 'UNAUTHENTICATED') {
       window.dispatchEvent(new Event(AUTH_EVENT))
     }
     throw new HttpError(message, res.status, {
@@ -226,6 +230,18 @@ async function executeRequest<T>(
 
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
+}
+
+/**
+ * `GET /auth/me` — confirms the stored token is still accepted by the
+ * dashboard backend and returns the operator it belongs to. Used once at
+ * startup so a protected route cannot be entered (by URL or by reload) on the
+ * strength of a stale or revoked token sitting in localStorage.
+ */
+export async function me(signal?: AbortSignal): Promise<AdminOperator> {
+  const body = await apiRequest<{ operator?: AdminOperator } | AdminOperator>('/auth/me', { signal })
+  const operator = (body as { operator?: AdminOperator }).operator ?? (body as AdminOperator)
+  return operator
 }
 
 /** POST /auth/login against the dashboard backend. */

@@ -14,13 +14,34 @@ export function MetricsPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-6">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {/*
+        Aggregate platform view. This page is the single home for account and
+        workspace totals that previously needed two full administrative pages;
+        only counts Rayern actually reports are shown (null stays "—").
+      */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
         <KpiCard label="Registered accounts" value={q.data ? formatNumber(q.data.registeredAccounts) : '—'} />
         <KpiCard label="New accounts (30d)" value={q.data ? formatNumber(q.data.newAccounts30d) : '—'} tone="green" />
         <KpiCard
           label="Total workspaces"
           value={q.data ? formatCount(q.data.totalWorkspaces) : '—'}
           sub={q.data && q.data.totalWorkspaces === null ? 'not reported in this snapshot' : undefined}
+        />
+        <KpiCard
+          label="New workspaces (30d)"
+          value={q.data ? formatCount(q.data.newWorkspaces30d) : '—'}
+          sub={q.data && q.data.newWorkspaces30d === null ? 'not reported in this snapshot' : undefined}
+        />
+        <KpiCard
+          label="Avg workspace members"
+          value={
+            q.data
+              ? q.data.avgMembersPerWorkspace === null
+                ? '—'
+                : q.data.avgMembersPerWorkspace.toFixed(1)
+              : '—'
+          }
+          sub={q.data && q.data.avgMembersPerWorkspace === null ? 'not reported in this snapshot' : undefined}
         />
         {/* Missing/never-measured is "—", never a measured 0. */}
         <KpiCard

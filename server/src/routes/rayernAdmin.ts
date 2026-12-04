@@ -216,17 +216,54 @@ function relay(res: ExpressResponse, upstream: UpstreamResponse): void {
   if (upstream.retryAfterSec !== undefined) {
     res.setHeader('Retry-After', String(upstream.retryAfterSec))
   }
+
+  // An upstream 401/403 is NEVER the administrator's session failing: the
+  // dashboard's own requireAuth + requireAdmin guards have already passed for
+  // this request, so Rayern is rejecting the dashboard's service account (bad
+  // credentials, revoked token, Rayern's own admin check). Relaying 401 makes
+  // the browser treat a perfectly valid admin session as expired and sign the
+  // operator out of every page — the Users/Feedback logout loop. Answer as a
+  // server-side integration failure instead, with a code the frontend can tell
+  // apart from its own session expiry.
+  if (upstream.status === 401 || upstream.status === 403) {
+    res.status(502).json({
+      success: false,
+      error: {
+        code: upstream.status === 401 ? 'RAYERN_ADMIN_UNAUTHENTICATED' : 'RAYERN_ADMIN_FORBIDDEN',
+        message:
+          upstream.status === 401
+            ? 'Rayern rejected the dashboard service account (HTTP 401). Check RAYERN_ADMIN_EMAIL / RAYERN_ADMIN_PASSWORD.'
+            : 'Rayern refused the dashboard service account admin access (HTTP 403).',
+        upstreamStatus: upstream.status,
+      },
+    })
+    return
+  }
+
   res.status(upstream.status).json(upstream.payload)
 }
 
 /** Maps upstream/proxy failures onto the Rayern error envelope. */
 function relayError(res: ExpressResponse, err: unknown): void {
-  const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status: number }).status) : 502
+  const raw = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status: number }).status) : 502
   const message = err instanceof Error ? err.message : 'Unexpected error contacting the Rayern API'
-  const code = status === 503 ? 'RAYERN_ADMIN_API_UNAVAILABLE' : 'RAYERN_UPSTREAM_ERROR'
-  res.status(Number.isFinite(status) && status >= 400 && status < 600 ? status : 502).json({
+
+  // Same rule as relay(): a 401/403 produced while contacting Rayern (login or
+  // proxy) belongs to the SERVICE ACCOUNT, never to the operator's dashboard
+  // session. Re-emitting it as 401 is what signed admins out of pages whose data
+  // is proxied. Report it as an integration failure with its own code.
+  const upstreamAuth = raw === 401 || raw === 403
+  const status = upstreamAuth ? 502 : Number.isFinite(raw) && raw >= 400 && raw < 600 ? raw : 502
+  const code = upstreamAuth
+    ? raw === 401
+      ? 'RAYERN_ADMIN_UNAUTHENTICATED'
+      : 'RAYERN_ADMIN_FORBIDDEN'
+    : status === 503
+      ? 'RAYERN_ADMIN_API_UNAVAILABLE'
+      : 'RAYERN_UPSTREAM_ERROR'
+  res.status(status).json({
     success: false,
-    error: { code, message },
+    error: { code, message, ...(upstreamAuth ? { upstreamStatus: raw } : {}) },
   })
 }
 

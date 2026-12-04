@@ -27,8 +27,13 @@ import { readInstrumentationBlocks, readCachedRayernLogs } from '../rayernSync'
 import { readAnalyticsBlocks, normalizeAnalytics } from '../analytics'
 import { getIngestionStatus, getSnapshotReceipt, getSourceBoard, retrySnapshotSource } from '../rayernIngestion'
 import { normalizeInstrumentation, normalizeSynthetic } from '../instrumentation'
-import { listSyncDiagnostics, MAX_SYNC_DIAGNOSTICS } from '../syncDiagnostics'
-import { recordAudit } from '../audit'
+import {
+  listSyncDiagnostics,
+  deleteSyncDiagnostic,
+  deleteSyncDiagnosticsBefore,
+  MAX_SYNC_DIAGNOSTICS,
+} from '../syncDiagnostics'
+import { adminActor, recordAudit } from '../audit'
 
 export const rayernInternalRouter = Router()
 
@@ -326,6 +331,80 @@ rayernInternalRouter.get('/sync-diagnostics', async (req: Request, res: Response
         note: 'Captured on the dashboard backend for outbound Rayern requests. Never contains credentials or request headers.',
       },
     })
+  } catch (err) {
+    next(err)
+  }
+})
+
+/* --------------------- DELETE /sync-diagnostics -------------------------- */
+
+/**
+ * Clearing historical operational noise.
+ *
+ * Two deliberate forms, both admin-only and both audited:
+ *   DELETE /sync-diagnostics/:id           one record
+ *   DELETE /sync-diagnostics?before=<ISO>  every record older than a cutoff
+ *
+ * `before` is mandatory for the bulk form, and `before` must be in the past, so
+ * no request can silently wipe the store without saying what it considers
+ * historical. Only `rayern_sync_diagnostics` is affected: snapshot data,
+ * analytics history, accounts, service health and audit rows are untouched.
+ */
+const DiagnosticsId = z.string().uuid()
+const DiagnosticsClearQuery = z.object({ before: z.string().datetime() })
+
+rayernInternalRouter.delete('/sync-diagnostics/:id', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = DiagnosticsId.safeParse(req.params.id)
+    if (!id.success) {
+      res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'id must be a UUID.' } })
+      return
+    }
+    const deleted = await deleteSyncDiagnostic(id.data)
+    if (deleted === 0) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'No diagnostic with that id.' } })
+      return
+    }
+    await recordAudit(
+      req.admin ? adminActor(req.admin) : 'unknown-admin',
+      'admin',
+      'sync_diagnostics.deleted',
+      id.data,
+      { deleted: String(deleted) },
+    ).catch(() => undefined)
+    res.json({ success: true, deleted })
+  } catch (err) {
+    next(err)
+  }
+})
+
+rayernInternalRouter.delete('/sync-diagnostics', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = DiagnosticsClearQuery.safeParse(req.query)
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_QUERY', message: 'before must be an ISO-8601 timestamp.' },
+      })
+      return
+    }
+    const before = new Date(parsed.data.before)
+    if (Number.isNaN(before.getTime()) || before.getTime() > Date.now()) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_QUERY', message: 'before must be a valid timestamp in the past.' },
+      })
+      return
+    }
+    const deleted = await deleteSyncDiagnosticsBefore(before.toISOString())
+    await recordAudit(
+      req.admin ? adminActor(req.admin) : 'unknown-admin',
+      'admin',
+      'sync_diagnostics.cleared',
+      'rayern_sync_diagnostics',
+      { deleted: String(deleted), before: before.toISOString() },
+    ).catch(() => undefined)
+    res.json({ success: true, deleted })
   } catch (err) {
     next(err)
   }

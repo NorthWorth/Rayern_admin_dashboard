@@ -32,4 +32,25 @@ export const errorsService = {
     })
     return apiRequest<ErrorEntry[]>(`/errors${query}`)
   },
+
+  /**
+   * Removes one historical error record. The server answers 404 when the row is
+   * already gone, so a vanished record surfaces as a real failure instead of a
+   * silent success.
+   */
+  async remove(id: string): Promise<number> {
+    if (USE_DEMO_DATA) return 0
+    const body = await apiRequest<{ deleted?: number }>(`/errors/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    return body?.deleted ?? 1
+  },
+
+  /**
+   * Clears every error last seen before `before` (ISO). Only the `errors` table
+   * is touched — snapshot data, analytics, accounts and service health are not.
+   */
+  async clear(before: string): Promise<number> {
+    if (USE_DEMO_DATA) return 0
+    const body = await apiRequest<{ deleted?: number }>(`/errors${buildQuery({ before })}`, { method: 'DELETE' })
+    return body?.deleted ?? 0
+  },
 }

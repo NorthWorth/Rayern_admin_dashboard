@@ -170,6 +170,7 @@ export function buildPlatformMetrics(users: User[], workspaces: Workspace[]): Pl
     deletionRequestsPending: randInt(0, 3),
     totalWorkspaces: wsStats.total,
     newWorkspaces30d: randInt(4, 20),
+    avgMembersPerWorkspace: wsStats.avgMembersPerWorkspace,
     registrationsTrend,
     planBreakdown: [
       { plan: 'free', count: wsStats.total - wsStats.proWorkspaces - wsStats.teamWorkspaces },

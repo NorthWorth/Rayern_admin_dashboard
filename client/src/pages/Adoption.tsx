@@ -31,10 +31,12 @@ const MODULES: Array<{ name: string; level: 'workspace' | 'workspace-events'; no
 /**
  * Product adoption — which modules workspaces actually use.
  *
- * The dashboard aggregates workspace *registrations* only; Rayern exposes no
- * per-module usage data, so every adoption percentage is reported as
- * unavailable with the minimal instrumentation required instead of being
- * inferred from unrelated counts.
+ * Module usage comes from Rayern's `moduleAdoption` block: for each module, the
+ * number of workspaces with at least one persisted record, against the total
+ * workspace count. Record existence is usage; viewing a module never counts. A
+ * module Rayern cannot measure (follow-ups have no stored record) is reported
+ * on its own with its reason, never as zero and never as "the whole table is
+ * unmeasured".
  */
 export function AdoptionPage() {
   const wsQ = useQuery(() => workspacesService.stats())
@@ -43,6 +45,7 @@ export function AdoptionPage() {
   usePageRefresh([wsQ, metricsQ, instQ])
 
   const adoption = instQ.data?.blocks.productAdoption ?? null
+  const moduleAdoption = instQ.data?.blocks.moduleAdoption ?? null
   const workspaceAdoption = instQ.data?.analytics?.workspaceAdoption ?? null
   const cohortAdoption = instQ.data?.analytics?.cohortAdoption ?? null
   const workspaceHealth = instQ.data?.analytics?.workspaceHealth ?? null
@@ -262,6 +265,70 @@ export function AdoptionPage() {
                 single-workspace owners; {formatNumber(workspaceAdoption.ambiguousOwnerWorkspaces)} workspace(s) belong to
                 multi-workspace owners and cannot be attributed uniquely. Entity totals (clients, projects, tasks…) are shown as
                 context and never counted as adoption. Definitions {workspaceAdoption.definitionsVersion}.
+              </MetricNote>
+            </>
+          )}
+        </CardBody>
+      </Card>
+
+      {/* -------------- Module adoption (Rayern `moduleAdoption`) ------------ */}
+      <Card>
+        <CardHeader
+          title="Module adoption"
+          subtitle="Share of workspaces that have used each module at least once"
+          actions={
+            moduleAdoption ? <Badge tone="green">Rayern reported</Badge> : <Badge tone="neutral">Awaiting sync</Badge>
+          }
+        />
+        <CardBody className="space-y-4">
+          {instQ.loading ? (
+            <LoadingBlock rows={6} />
+          ) : moduleAdoption === null ? (
+            <UnavailablePanel
+              title="Module adoption"
+              reason={adoptionReason}
+              required="Rayern’s `moduleAdoption` metrics block (per-module workspace counts against the workspace total)."
+            />
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-ink-200 bg-ink-50/60 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
+                      <th scope="col" className="px-4 py-2.5">Module</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">Workspaces using</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">Share of eligible</th>
+                      <th scope="col" className="px-3 py-2.5">Definition</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {moduleAdoption.modules.map((m) => (
+                      <tr key={m.module} className="border-b border-ink-100 last:border-0 align-top">
+                        <td className="px-4 py-2.5 font-medium text-ink-900">{m.label}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-ink-800">
+                          {m.workspacesUsing === null ? '—' : formatNumber(m.workspacesUsing)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-ink-800">
+                          {m.usagePct === null ? '—' : `${m.usagePct.toFixed(1)}%`}
+                        </td>
+                        <td className="max-w-[24rem] px-3 py-2.5 text-xs text-ink-600">
+                          {m.available ? (
+                            m.reason ?? 'At least one stored record, counted once per workspace'
+                          ) : (
+                            <span className="text-amber-700">Not measurable: {m.reason}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <MetricNote>
+                Denominator: {moduleAdoption.eligibleWorkspaces === null ? '—' : formatNumber(moduleAdoption.eligibleWorkspaces)}{' '}
+                workspaces. Usage is a persisted record per module — opening a page is never counted — and each workspace is
+                counted once per module however many records it has. Follow-ups are reported separately because Rayern stores
+                no follow-up record to count.
               </MetricNote>
             </>
           )}

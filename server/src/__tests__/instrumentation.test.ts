@@ -376,6 +376,8 @@ describe('normalizeInstrumentation', () => {
       dependencyConfig: null,
       syntheticMonitoring: null,
       productAdoption: null,
+      moduleAdoption: null,
+      onboarding: null,
       marketingConsent: null,
       engagement: null,
     })

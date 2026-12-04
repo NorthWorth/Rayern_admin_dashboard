@@ -365,6 +365,35 @@ export async function recordSyncDiagnostic(input: SyncDiagnosticInput): Promise<
   }
 }
 
+/**
+ * Removes ONE diagnostic record. Returns the number of rows deleted (0 when
+ * the id is unknown), so callers can distinguish "deleted" from "not found"
+ * instead of reporting a success for a no-op.
+ *
+ * Scoped to `rayern_sync_diagnostics` only: no snapshot, analytics, account or
+ * service-health row is ever touched by clearing operational noise.
+ */
+export async function deleteSyncDiagnostic(id: string): Promise<number> {
+  const rows = await query<{ id: string }>(
+    `DELETE FROM rayern_sync_diagnostics WHERE id = $1 RETURNING id`,
+    [id],
+  )
+  return rows.length
+}
+
+/**
+ * Removes diagnostics that ended before `before` (ISO timestamp). `before` is
+ * required: this API cannot wipe the store without an explicit cutoff, so a
+ * mistyped request can never erase everything. Returns the deleted count.
+ */
+export async function deleteSyncDiagnosticsBefore(before: string): Promise<number> {
+  const rows = await query<{ id: string }>(
+    `DELETE FROM rayern_sync_diagnostics WHERE occurred_at < $1 RETURNING id`,
+    [before],
+  )
+  return rows.length
+}
+
 /** Newest-first diagnostics for the authenticated diagnostics endpoint. */
 export async function listSyncDiagnostics(
   limit = 50,

@@ -192,10 +192,10 @@ export function OverviewPage() {
             }
           >
             <Link
-              to="/users"
+              to="/metrics"
               className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-champagne-300 hover:text-champagne-200"
             >
-              View users →
+              Platform metrics →
             </Link>
           </KpiCard>
         </div>
@@ -509,7 +509,7 @@ export function OverviewPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <SummarySection title="Recent registrations" subtitle="Newest accounts on record" to="/users" linkLabel="All users">
+        <SummarySection title="Recent registrations" subtitle="Newest accounts on record" to="/metrics" linkLabel="Platform metrics">
           {recentUsersQ.loading ? (
             <LoadingBlock rows={3} />
           ) : recentUsersQ.error ? (

@@ -43,6 +43,7 @@ export function FunnelsPage() {
   usePageRefresh([usersQ, revenueQ, instQ])
 
   const funnel = instQ.data?.blocks.funnel ?? null
+  const onboarding = instQ.data?.blocks.onboarding ?? null
   const activation = instQ.data?.analytics?.activation ?? null
   const funnelReceived = instQ.data?.received.includes('funnel') ?? false
   /** Why the funnel block itself is missing — never rendered as zeroes. */
@@ -100,12 +101,28 @@ export function FunnelsPage() {
     },
     {
       name: 'Onboarding completed',
-      definition: 'Accounts that finished Rayern’s onboarding checklist (email verified, first client, first project, first task).',
-      state: 'unavailable',
-      value: '—',
+      definition:
+        'Accounts whose `onboarding.completedAt` is set — the full checklist (email verified, first client, first project, first task) is done. Partially completed onboarding is not counted.',
+      state: onboarding !== null && onboarding.available ? 'measured' : 'unavailable',
+      value:
+        onboarding !== null && onboarding.completedAccounts !== null
+          ? formatNumber(onboarding.completedAccounts)
+          : '—',
+      detail:
+        onboarding !== null && onboarding.completedAccounts !== null
+          ? onboarding.completionRatePct === null
+            ? 'Aggregate from the synchronized snapshot'
+            : `${onboarding.completionRatePct.toFixed(1)}% of ${formatNumber(onboarding.totalAccounts ?? 0)} accounts · ${formatNumber(onboarding.completed30d ?? 0)} in the last 30 days`
+          : undefined,
       reason:
-        'Rayern’s onboarding endpoint is self-service (the caller’s own state only), so no administrator-facing aggregate of onboarding completion exists.',
-      required: 'An onboarding-completion aggregate in the metrics payload, derived server-side from `onboarding.completedAt`.',
+        onboarding !== null && onboarding.available
+          ? undefined
+          : 'Rayern has not reported an onboarding-completion aggregate in the synchronized snapshot yet.',
+      required:
+        onboarding !== null && onboarding.available
+          ? undefined
+          : 'The `onboarding` block in Rayern’s metrics payload (derived server-side from `onboarding.completedAt`).',
+      denomLabel: 'accounts',
     },
     {
       name: 'Activated',
@@ -346,8 +363,8 @@ export function FunnelsPage() {
           <p className="text-sm font-medium text-ink-800">Related data</p>
           <ul className="mt-2 space-y-1.5 text-sm text-ink-600">
             <li>
-              <Link to="/users" className="font-medium text-champagne-700 hover:text-champagne-800">
-                Users →
+              <Link to="/metrics" className="font-medium text-champagne-700 hover:text-champagne-800">
+                Platform metrics →
               </Link>{' '}
               registration and verification detail
             </li>
