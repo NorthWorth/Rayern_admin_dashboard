@@ -383,7 +383,7 @@ describe('System — server-side Rayern sync diagnostics', () => {
     const row = screen.getByText('GET /internal/dashboard-metrics').closest('li')
     expect(row).not.toBeNull()
     expect(row).toHaveTextContent('HTTP 500')
-    expect(row).toHaveTextContent('412ms')
+    expect(row).toHaveTextContent('412 ms')
     expect(row).toHaveTextContent('api.rayern.test')
     expect(row).toHaveTextContent('UPSTREAM_500')
     expect(row).toHaveTextContent('Rayern responded with HTTP 500')

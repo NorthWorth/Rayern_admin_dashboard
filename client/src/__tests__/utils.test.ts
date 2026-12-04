@@ -25,15 +25,15 @@ describe('formatDuration', () => {
   })
 
   it('rounds small millisecond values to at most two decimals', () => {
-    expect(formatDuration(369.416)).toBe('369.42ms')
+    expect(formatDuration(369.416)).toBe('369.42 ms')
   })
 
   it('formats large millisecond values in seconds', () => {
-    expect(formatDuration(2573.673)).toBe('2.57s')
-    expect(formatDuration(2784.262)).toBe('2.78s')
+    expect(formatDuration(2573.673)).toBe('2.57 s')
+    expect(formatDuration(2784.262)).toBe('2.78 s')
   })
 
   it('preserves zero', () => {
-    expect(formatDuration(0)).toBe('0ms')
+    expect(formatDuration(0)).toBe('0 ms')
   })
 })

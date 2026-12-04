@@ -46,12 +46,17 @@ function trimZeros(value: string): string {
  *  - trailing zeros are removed (5.70 → 5.7, 4.00 → 4)
  *  - null / undefined / non-finite: an em dash, never NaN or Infinity
  *
+ * The unit is chosen from the *rounded* value, so a latency that rounds to
+ * 1,000 ms is shown as "1 s" rather than the misleading "1000 ms".
+ *
  * Presentation only: the API and database keep their original precision.
  */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—'
-  if (ms < 1000) return `${trimZeros(ms.toFixed(2))}ms`
-  return `${trimZeros((ms / 1000).toFixed(2))}s`
+  const rounded = Number(ms.toFixed(2))
+  const seconds = Math.abs(rounded) >= 1000
+  const value = seconds ? rounded / 1000 : rounded
+  return `${trimZeros(value.toFixed(2))} ${seconds ? 's' : 'ms'}`
 }
 
 /**

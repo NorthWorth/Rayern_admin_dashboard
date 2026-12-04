@@ -381,7 +381,7 @@ function SyntheticCard({
                   </div>
                   <div className="flex shrink-0 items-center gap-3 text-xs">
                     {typeof c.httpStatus === 'number' ? <span className="text-ink-600">HTTP {c.httpStatus}</span> : null}
-                    {typeof c.latencyMs === 'number' ? <span className="text-ink-600">{c.latencyMs}ms</span> : null}
+                    <span className="text-ink-600">{formatDuration(c.latencyMs)}</span>
                     <StatusBadge tone={c.status === 'up' ? 'green' : 'red'}>
                       {titleCase(c.status || 'unknown')}
                     </StatusBadge>
