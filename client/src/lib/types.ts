@@ -722,8 +722,8 @@ export interface QualifiedEngagementBands {
 }
 
 /**
- * Qualified engagement — a separate, stricter definition reported alongside
- * the general-activity counts in `EngagementBlock`, never merged into them.
+ * Qualified engagement — the authoritative DAU/WAU/MAU definition. The
+ * engagement block's headline figures are derived from these values.
  */
 export interface QualifiedEngagementBlock {
   available: boolean
@@ -753,10 +753,25 @@ export interface QualifiedEngagementBlock {
 export interface EngagementBlock {
   available: boolean
   reason: string | null
+  /** Authoritative qualified DAU/WAU/MAU (never an any-event count). */
   dau: number | null
   wau: number | null
   mau: number | null
+  definitionVersion: string | null
+  qualification: {
+    timezone: string | null
+    dailyThreshold: number | null
+    wauMinDays: number | null
+    mauMinDays: number | null
+  } | null
+  /** Qualified users per UTC day (same series as `qualified.daily`). */
   dailyActiveUsers: Array<{ date: string; count: number | null }>
+  /** Raw any-event counts for diagnostics — never shown as active users. */
+  activityCounts: {
+    usersWithAnyEventToday: number | null
+    usersWithAnyEvent7d: number | null
+    usersWithAnyEvent30d: number | null
+  } | null
   cohorts: EngagementCohort[]
   qualified: QualifiedEngagementBlock | null
 }

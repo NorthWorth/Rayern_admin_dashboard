@@ -342,13 +342,33 @@ describe('normalizeEngagement', () => {
 
   it('keeps immature cohorts immature rather than 0% retained', () => {
     const dto = normalizeEngagement({
-      dau: 5,
-      wau: 20,
-      mau: 60,
-      dailyActiveUsers: [
-        { date: '2026-10-27', count: 5 },
-        { date: '2026-10-28', count: null },
-      ],
+      // Legacy any-event counts: deliberately ignored in favour of the
+      // qualified definition below.
+      dau: 999,
+      wau: 999,
+      mau: 999,
+      dailyActiveUsers: [{ date: '2026-10-27', users: 999 }],
+      qualifiedEngagement: {
+        available: true,
+        definitionVersion: '2026-12-04.v2',
+        provisional: true,
+        timezone: 'UTC',
+        registeredUsers: 100,
+        dailyThreshold: 10,
+        wauMinDays: 3,
+        mauMinDays: 15,
+        dau: { value: 5, denominator: 100 },
+        wau: { value: 20, denominator: 100 },
+        mau: { value: 60, denominator: 100 },
+        daily: [
+          { date: '2026-10-27', qualifiedUsers: 5 },
+          { date: '2026-10-28', qualifiedUsers: null },
+        ],
+        monthlyBands: null,
+        weights: { 'user.logged_in': 0.1 },
+        caps: { 'user.logged_in': 1 },
+        limitations: [],
+      },
       cohorts: [
         { weekStart: '2026-10-19', size: 10, retainedNextWeek: 4, retentionPct: 40 },
         { weekStart: '2026-10-26', size: 6, retainedNextWeek: null, retentionPct: null },
@@ -360,6 +380,7 @@ describe('normalizeEngagement', () => {
     expect(dto.dau).toBe(5)
     expect(dto.mau).toBe(60)
     expect(dto.dailyActiveUsers[1].count).toBeNull() // no gap day drawn as zero
+    expect(dto.dailyActiveUsers[0]).toEqual({ date: '2026-10-27', count: 5 })
 
     expect(dto.cohorts[0].mature).toBe(true)
     expect(dto.cohorts[1]).toMatchObject({ retainedNextWeek: null, retentionPct: null, mature: false })

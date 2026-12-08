@@ -106,8 +106,10 @@ describe('normalizeQualifiedEngagement', () => {
 })
 
 describe('normalizeEngagement', () => {
-  it('keeps general-activity counts separate from qualified engagement', () => {
+  it('uses the qualified figures as the headline, never the any-event counts', () => {
     const engagement = normalizeEngagement({
+      // Legacy any-event counts (include logins) must not leak into the
+      // headline once a qualified block exists.
       dau: 7,
       wau: 11,
       mau: 20,
@@ -116,15 +118,46 @@ describe('normalizeEngagement', () => {
       qualifiedEngagement: raynerPayload(),
     })
 
-    // General activity counts include logins; qualified engagement does not.
-    expect(engagement.dau).toBe(7)
+    expect(engagement.dau).toBe(2)
+    expect(engagement.wau).toBe(1)
+    expect(engagement.mau).toBeNull()
     expect(engagement.qualified!.dau!.value).toBe(2)
+    expect(engagement.dailyActiveUsers).toEqual([{ date: '2026-12-04', count: 2 }])
+    expect(engagement.qualification).toMatchObject({ timezone: 'UTC', dailyThreshold: 5, wauMinDays: 3, mauMinDays: 15 })
   })
 
-  it('normalizes a general-activity block that has no qualified data', () => {
-    const engagement = normalizeEngagement({ dau: 7, wau: 11, mau: 20 })
+  it('does not fall back to a legacy any-event block when qualified data is absent', () => {
+    const engagement = normalizeEngagement({
+      dau: 7,
+      wau: 11,
+      mau: 20,
+      dailyActiveUsers: [{ date: '2026-12-04', users: 7 }],
+    })
 
     expect(engagement.qualified).toBeNull()
-    expect(engagement.dau).toBe(7)
+    expect(engagement.dau).toBeNull()
+    expect(engagement.wau).toBeNull()
+    expect(engagement.mau).toBeNull()
+    expect(engagement.dailyActiveUsers).toEqual([])
+    expect(engagement.available).toBe(false)
+    expect(engagement.reason).toBe('qualified_engagement_not_reported')
+  })
+
+  it('keeps raw any-event counts separate as diagnostics', () => {
+    const engagement = normalizeEngagement({
+      qualifiedEngagement: raynerPayload(),
+      activityCounts: {
+        usersWithAnyEventToday: 7,
+        usersWithAnyEvent7d: 11,
+        usersWithAnyEvent30d: 20,
+      },
+    })
+
+    expect(engagement.activityCounts).toEqual({
+      usersWithAnyEventToday: 7,
+      usersWithAnyEvent7d: 11,
+      usersWithAnyEvent30d: 20,
+    })
+    expect(engagement.dau).toBe(2)
   })
 })

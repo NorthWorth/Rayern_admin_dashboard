@@ -17,10 +17,9 @@ import type { QualifiedEngagementBlock } from '../lib/types'
 /**
  * Retention & engagement.
  *
- * Two distinct engagement definitions are shown and never merged:
- *  - general activity: distinct owners with ≥1 event (the original DAU/WAU/MAU);
- *  - qualified engagement: weighted daily score → qualification → DAU/WAU/MAU,
- *    reported provisionally until its weights and threshold are approved.
+ * ONE authoritative active-user definition: the qualified weighted score →
+ * qualification → DAU/WAU/MAU. Any-event counts are diagnostic data on the
+ * backend and are never displayed as active users here.
  * Anything Rayern does not report stays "—" with the reason, never a 0.
  */
 export function RetentionPage() {
@@ -43,6 +42,12 @@ export function RetentionPage() {
   const matureCohorts = engagement?.cohorts.filter((c) => c.mature) ?? []
   const latestMature = matureCohorts.length > 0 ? matureCohorts[matureCohorts.length - 1] : null
 
+  // Headline figures come from the qualified block only. When it is absent or
+  // unavailable the value is "—" with the reason, never an any-event count.
+  const qualifiedValue = (metric: QualifiedEngagementBlock['dau']) => formatCount(metric?.value ?? null)
+  const qualifiedSub = (metric: QualifiedEngagementBlock['dau'], label: string) =>
+    metric?.provisional ? `${label} · period in progress` : label
+
   const series = useMemo(() => completeDailySeries(metricsQ.data?.registrationsTrend ?? []), [metricsQ.data])
   const summary = useMemo(() => summariseTrend(series, period), [series, period])
   const monthly = useMemo(() => groupByMonth(series), [series])
@@ -61,9 +66,24 @@ export function RetentionPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {engagement !== null && engagement.available ? (
           <>
-            <KpiCard label="DAU" value={formatCount(engagement.dau)} sub="Distinct active owners · last UTC day" />
-            <KpiCard label="WAU" value={formatCount(engagement.wau)} sub="Distinct active owners · rolling 7 days" />
-            <KpiCard label="MAU" value={formatCount(engagement.mau)} sub="Distinct active owners · rolling 30 days" />
+            <KpiCard
+              label="DAU"
+              value={qualifiedValue(qualified?.dau ?? null)}
+              sub={qualifiedSub(qualified?.dau ?? null, 'Qualified · today (UTC)')}
+              note={qualified ? undefined : 'Qualified engagement is unavailable in this snapshot'}
+            />
+            <KpiCard
+              label="WAU"
+              value={qualifiedValue(qualified?.wau ?? null)}
+              sub={qualifiedSub(qualified?.wau ?? null, 'Qualified · 3+ days this Mon–Sun week')}
+              note={qualified ? undefined : 'Qualified engagement is unavailable in this snapshot'}
+            />
+            <KpiCard
+              label="MAU"
+              value={qualifiedValue(qualified?.mau ?? null)}
+              sub={qualifiedSub(qualified?.mau ?? null, 'Qualified · 15+ days this month')}
+              note={qualified ? undefined : 'Qualified engagement is unavailable in this snapshot'}
+            />
             <KpiCard
               label="Latest matured cohort"
               value={latestMature?.retentionPct != null ? `${latestMature.retentionPct.toFixed(1)}%` : '—'}
@@ -82,9 +102,18 @@ export function RetentionPage() {
         ) : (
           <>
             {[
-              { label: 'DAU', reason: 'Daily active users need per-day activity events.' },
-              { label: 'WAU', reason: 'Weekly active users need per-day activity events.' },
-              { label: 'MAU', reason: 'Monthly active users need per-day activity events.' },
+              {
+                label: 'DAU',
+                reason: 'Qualified daily active users need weighted per-day activity scores.',
+              },
+              {
+                label: 'WAU',
+                reason: 'Qualified weekly active users need weighted per-day activity scores.',
+              },
+              {
+                label: 'MAU',
+                reason: 'Qualified monthly active users need weighted per-day activity scores.',
+              },
               { label: 'Day-7 retention', reason: 'Retention needs returning-activity records per cohort.' },
             ].map((m) => (
               <div key={m.label} className="rounded-lg border border-dashed border-ink-300 bg-ivory-50 px-4 py-3.5">
@@ -210,20 +239,21 @@ export function RetentionPage() {
           {engagement.dailyActiveUsers.length > 0 ? (
             <Card>
               <CardHeader
-                title="Daily active users"
-                subtitle="Distinct owners with at least one activity event per UTC day — 30-day series"
+                title="Qualified daily active users"
+                subtitle="Users reaching the daily engagement threshold per UTC day — 30-day series"
               />
               <CardBody>
                 <TrendLineChart
                   data={engagement.dailyActiveUsers.map((d) => ({ time: d.date, count: d.count }))}
                   dataKey="count"
-                  name="DAU"
+                  name="Qualified DAU"
                   color="#B69A67"
                   unit=""
                 />
                 <MetricNote>
-                  Days with no recorded activity render as a gap, never as zero — Rayern’s instrumentation coverage
-                  starts when events began being emitted, so earlier history does not exist.
+                  Uses the same qualified definition as the DAU figure above. Days with no qualifying users are a
+                  measured zero. Rayern’s instrumentation coverage starts when events began being emitted, so earlier
+                  history does not exist and is never estimated.
                 </MetricNote>
               </CardBody>
             </Card>
@@ -422,8 +452,7 @@ export function RetentionPage() {
         <CardBody>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
             {[
-              ['General activity (DAU / WAU / MAU)', 'Distinct owners with ≥1 activity event in the last 1/7/30 UTC days (Rayern `engagement` block). Logins count here.'],
-              ['Qualified engagement (provisional)', 'Weighted daily score with entity de-duplication and daily caps: DAU = threshold met today, WAU = 3+ qualifying days in a Mon–Sun week, MAU = 15+ qualifying days in a month. Weights and threshold are not yet product-approved.'],
+              ['DAU / WAU / MAU (qualified)', 'One authoritative definition: a day qualifies at the approved weighted threshold. DAU = qualified users today, WAU = 3+ qualifying days in a Mon–Sun UTC week, MAU = 15+ qualifying days in a UTC calendar month.'],
               ['Engagement bands', 'Registered accounts split by qualifying days in the calendar month: 0–14 below threshold, 15–19 qualified, 20–24 highly consistent, 25+ very consistent. Each account is counted once.'],
               ['Day-N retention', 'Share of a registration cohort returning the following week; immature cohorts show “—” until the window elapses.'],
               ['Reporting timezone', 'UTC for every boundary, matching how the backend buckets dates.'],
@@ -452,11 +481,8 @@ export function RetentionPage() {
 
 /**
  * Qualified engagement: weighted daily score → daily qualification →
- * DAU / WAU / MAU, plus monthly engagement bands.
- *
- * Deliberately separate from the general-activity DAU/WAU/MAU above: this is
- * a stricter second definition, and every figure is marked provisional until
- * the weights and threshold are product-approved.
+ * DAU / WAU / MAU, plus monthly engagement bands. This is the authoritative
+ * active-user definition; only an incomplete calendar period is provisional.
  */
 function QualifiedEngagementCard({
   qualified,
@@ -479,12 +505,12 @@ function QualifiedEngagementCard({
   }
 
   return (
-    <Card>
-      <CardHeader
-        title="Qualified engagement"
-        subtitle="Weighted daily engagement score with entity de-duplication and per-type daily caps — a stricter definition than the activity counts above"
-        actions={<Badge tone="amber">Provisional definition</Badge>}
-      />
+          <Card>
+        <CardHeader
+          title="Qualified engagement"
+          subtitle="The authoritative DAU/WAU/MAU definition: weighted daily score with entity de-duplication and per-type daily caps"
+          actions={<Badge tone="green">Approved definition</Badge>}
+        />
       <CardBody className="space-y-4">
         {loading ? (
           <LoadingBlock rows={4} />
@@ -536,9 +562,9 @@ function QualifiedEngagementCard({
             </div>
 
             <MetricNote>
-              A day qualifies at {qualified.dailyThreshold ?? '—'} weighted points. Login alone scores 1 point and can never
-              qualify a day; repeated events for the same record count once and each event type is capped per day. One user is
-              counted once per period. Comparison arrows use the previous day / Monday–Sunday week / calendar month.
+              A day qualifies at {qualified.dailyThreshold ?? '—'} weighted points. A login alone scores 0.1 point and can
+              never qualify a day; repeated events for the same record count once and each event type is capped per day. One
+              user is counted once per period. Comparison arrows use the previous day / Monday–Sunday week / calendar month.
               Timezone: {qualified.timezone ?? 'UTC'}.
             </MetricNote>
 
@@ -606,7 +632,7 @@ function QualifiedEngagementCard({
               Bands count each registered account once by how many days it qualified in the month (0–14 below threshold,
               15–19 qualified, 20–24 highly consistent, 25+ very consistent). A newly registered account has fewer possible
               qualifying days, so a month that is still running is marked provisional rather than compared with a full one.
-              Weights are provisional: {Object.entries(qualified.weights ?? {}).map(([type, weight]) => `${type} ${weight}`).join(' · ') || 'not reported'}.
+              Approved weights: {Object.entries(qualified.weights ?? {}).map(([type, weight]) => `${type} ${weight}`).join(' · ') || 'not reported'}.
               {qualified.definitionVersion ? ` Definition ${qualified.definitionVersion}.` : ''}
             </MetricNote>
           </>

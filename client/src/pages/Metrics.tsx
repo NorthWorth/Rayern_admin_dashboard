@@ -1,6 +1,6 @@
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { KpiCard } from '../components/KpiCard'
-import { LoadingBlock, ErrorState } from '../components/ui/states'
+import { LoadingBlock, ErrorState, EmptyState } from '../components/ui/states'
 import { VolumeBarChart } from '../components/charts'
 import { TrendLineChart } from '../components/charts'
 import { platformMetricsService } from '../services/platformMetrics'
@@ -17,6 +17,13 @@ export function pendingRequestsLabel(count: number): string {
 export function MetricsPage() {
   const q = useQuery(() => platformMetricsService.overview())
   usePageRefresh([q])
+
+  // The service normalizes the payload, but the page still treats the
+  // collection fields as possibly absent: an older snapshot without a
+  // registrations series must render an empty state, never throw during
+  // render (which used to blank the entire application).
+  const registrationsTrend = Array.isArray(q.data?.registrationsTrend) ? q.data.registrationsTrend : []
+  const planBreakdown = Array.isArray(q.data?.planBreakdown) ? q.data.planBreakdown : []
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-6">
@@ -72,12 +79,17 @@ export function MetricsPage() {
               <LoadingBlock rows={6} />
             ) : q.error ? (
               <ErrorState message={q.error} onRetry={q.refetch} />
-            ) : q.data ? (
+            ) : q.data && registrationsTrend.length > 0 ? (
               <TrendLineChart
-                data={q.data.registrationsTrend.map((d) => ({ time: d.date, count: d.count }))}
+                data={registrationsTrend.map((d) => ({ time: d.date, count: d.count }))}
                 dataKey="count"
                 name="Registrations"
                 unit=""
+              />
+            ) : q.data ? (
+              <EmptyState
+                title="No registration series"
+                description="This snapshot carries account totals but no daily registration series, so there is nothing to chart yet."
               />
             ) : null}
           </CardBody>
@@ -117,11 +129,16 @@ export function MetricsPage() {
             <LoadingBlock rows={4} />
           ) : q.error ? (
             <ErrorState message={q.error} onRetry={q.refetch} />
-          ) : q.data ? (
+          ) : q.data && planBreakdown.length > 0 ? (
             <VolumeBarChart
-              data={q.data.planBreakdown.map((p) => ({ plan: titleCase(p.plan), count: p.count }))}
+              data={planBreakdown.map((p) => ({ plan: titleCase(p.plan), count: p.count }))}
               xKey="plan"
               series={[{ key: 'count', name: 'Workspaces', color: '#40464f' }]}
+            />
+          ) : q.data ? (
+            <EmptyState
+              title="No plan breakdown"
+              description="This snapshot did not include a workspace plan breakdown."
             />
           ) : null}
         </CardBody>

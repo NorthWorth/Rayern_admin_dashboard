@@ -177,6 +177,10 @@ export function rayernReasonText(code: string | null | undefined): string {
       return 'No checks recorded yet.'
     case 'no_activity_data_yet':
       return 'No activity events have been recorded yet, so active-user and retention figures cannot be computed.'
+    case 'qualified_engagement_not_reported':
+      return 'This snapshot does not include the qualified weighted-engagement block, so DAU/WAU/MAU are unavailable rather than inferred.'
+    case 'qualified_engagement_failed':
+      return 'Rayern could not compute qualified engagement for this snapshot; nothing was substituted.'
     case 'not_reported':
       return 'Rayern has not reported this yet — it is not present in the last synchronized payload.'
     case 'unrecognised_shape':

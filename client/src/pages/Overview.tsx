@@ -242,14 +242,20 @@ export function OverviewPage() {
 
         <KpiCard
           label="Active users"
-          value={engagement?.available && engagement.mau != null ? formatNumber(engagement.mau) : '—'}
-          sub={engagement?.available ? 'Monthly active (30d)' : undefined}
+          value={
+            engagement?.qualified?.available && engagement.mau != null ? formatNumber(engagement.mau) : '—'
+          }
+          sub={engagement?.qualified?.available ? 'Qualified MAU · 15+ days this month' : undefined}
           note={
-            engagement?.available
-              ? `DAU ${formatCount(engagement.dau)} · WAU ${formatCount(engagement.wau)} · MAU ${formatCount(engagement.mau)}`
+            engagement?.qualified?.available
+              ? `Qualified DAU ${formatCount(engagement.dau)} · WAU ${formatCount(engagement.wau)} · MAU ${formatCount(engagement.mau)}`
               : instQ.loading
                 ? 'Loading…'
-                : rayernReasonText(engagement === null ? 'not_reported' : engagement.reason)
+                : rayernReasonText(
+                    engagement === null
+                      ? 'not_reported'
+                      : engagement.reason ?? engagement.qualified?.reason ?? 'qualified_engagement_not_reported',
+                  )
           }
         >
           <Link to="/retention" className="mt-2 inline-block text-xs font-medium text-champagne-700 hover:text-champagne-800">

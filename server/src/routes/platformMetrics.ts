@@ -57,6 +57,98 @@ function orderPlans(entries: Array<{ plan: string; count: number }>): Array<{ pl
   return ordered
 }
 
+/* --------------------- stored-aggregate normalization --------------------- */
+//
+// `rayern_sync_state` can hold a payload written before a field existed (for
+// example an accounts row from before `registrationsTrend` was added), or one
+// written by an older producer. Serving such a row verbatim omitted required
+// array fields and made the Metrics page call `.map` on `undefined`, which
+// unmounted the whole React tree. Normalization here keeps the stored values
+// that ARE present, defaults only the collection fields to empty arrays, and
+// rejects a row whose required scalar counts are missing so the caller can
+// fall back to the local registry instead of inventing numbers.
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function count(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+function nullableCount(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  return count(value)
+}
+
+function normalizeTrend(value: unknown): Array<{ date: string; count: number }> {
+  if (!Array.isArray(value)) return []
+  const out: Array<{ date: string; count: number }> = []
+  for (const entry of value) {
+    if (!isRecord(entry)) continue
+    const date = typeof entry.date === 'string' ? entry.date : null
+    const n = count(entry.count)
+    if (date === null || n === null) continue
+    out.push({ date, count: n })
+  }
+  return out
+}
+
+function normalizePlanBreakdown(value: unknown): Array<{ plan: string; count: number }> {
+  if (!Array.isArray(value)) return []
+  const out: Array<{ plan: string; count: number }> = []
+  for (const entry of value) {
+    if (!isRecord(entry)) continue
+    const plan = typeof entry.plan === 'string' && entry.plan ? entry.plan : null
+    const n = count(entry.count)
+    if (plan === null || n === null) continue
+    out.push({ plan, count: n })
+  }
+  return out
+}
+
+function normalizeAccounts(value: unknown): AccountsAggregate | null {
+  if (!isRecord(value)) return null
+  const totalAccounts = count(value.totalAccounts)
+  const newAccounts30d = count(value.newAccounts30d)
+  const verifiedAccounts = count(value.verifiedAccounts)
+  const unverifiedAccounts = count(value.unverifiedAccounts)
+  if (
+    totalAccounts === null ||
+    newAccounts30d === null ||
+    verifiedAccounts === null ||
+    unverifiedAccounts === null
+  ) {
+    return null
+  }
+  return {
+    totalAccounts,
+    newAccounts30d,
+    verifiedAccounts,
+    unverifiedAccounts,
+    deletedAccounts30d: nullableCount(value.deletedAccounts30d),
+    deletionRequestsPending: nullableCount(value.deletionRequestsPending),
+    registrationsTrend: normalizeTrend(value.registrationsTrend),
+    planBreakdown: normalizePlanBreakdown(value.planBreakdown),
+  }
+}
+
+function normalizeWorkspaces(value: unknown): WorkspacesAggregate | null {
+  if (!isRecord(value)) return null
+  const totalWorkspaces = count(value.totalWorkspaces)
+  const newWorkspaces30d = count(value.newWorkspaces30d)
+  const avgMembersPerWorkspace = count(value.avgMembersPerWorkspace)
+  if (totalWorkspaces === null || newWorkspaces30d === null || avgMembersPerWorkspace === null) {
+    return null
+  }
+  return {
+    totalWorkspaces,
+    newWorkspaces30d,
+    avgMembersPerWorkspace,
+    planBreakdown: normalizePlanBreakdown(value.planBreakdown),
+  }
+}
+
 /** Reads the latest synchronized aggregates, if the pull-sync has stored any. */
 async function readSyncedAggregates(): Promise<{
   accounts: AccountsAggregate | null
@@ -70,9 +162,10 @@ async function readSyncedAggregates(): Promise<{
   let workspaces: WorkspacesAggregate | null = null
   let latest: Date | null = null
   for (const row of rows) {
-    if (latest === null || row.updated_at > latest) latest = row.updated_at
-    if (row.key === 'accounts') accounts = row.payload as AccountsAggregate
-    if (row.key === 'workspaces') workspaces = row.payload as WorkspacesAggregate
+    const updated = new Date(row.updated_at)
+    if (Number.isFinite(updated.getTime()) && (latest === null || updated > latest)) latest = updated
+    if (row.key === 'accounts') accounts = normalizeAccounts(row.payload)
+    if (row.key === 'workspaces') workspaces = normalizeWorkspaces(row.payload)
   }
   return { accounts, workspaces, syncedAt: latest ? latest.toISOString() : null }
 }

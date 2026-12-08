@@ -172,23 +172,32 @@ Until that decision, the funnel retained stage stays explicitly unavailable.
 
 ## 7. Engagement: DAU / WAU / MAU (`engagement`)
 
-**Status: Implemented and verified — Provisional (definition not approved).**
+**Status: Implemented and verified — one authoritative definition (approved).**
 
-- **Definition.** Distinct signed-in owners (`owner != null`) with **at least
-  one recorded activity event** in the last 1 / 7 / 30 UTC days including today.
-- **Authoritative source.** `activityevents` (180-day TTL).
-- **Calculation / denominator.** `$group` on `owner` then `$count`, per window.
-  A user active five times in a day counts once.
-- **Observation window.** Today (UTC), rolling 7 days, rolling 30 days.
-- **Availability.** With **no** events at all the block reports
-  `available: false`, `reason: no_activity_data_yet` and nulls — never zero.
-- **Correction to the previous version of this document.** It previously said
-  logins were not activity for this block. That was wrong: DAU/WAU/MAU count
-  **any** recorded event for an owner, including `user.logged_in`,
-  `user.registered` and subscription events. The measurement test asserts both
-  facts: a login-only account is in DAU but is never activated and never
-  retained by day-N retention. Whether logins *should* count for DAU is an
-  open product decision.
+There is exactly **one** DAU/WAU/MAU definition in Rayern and the dashboard:
+qualified weighted engagement (§15). `engagement.dau`, `engagement.wau` and
+`engagement.mau` are those qualified values; the dashboard's `normalizeEngagement`
+derives its headline from `qualifiedEngagement` only and never from legacy
+any-event counts.
+
+- **Definition.** A registered owner qualifies a UTC day when their weighted
+  score reaches the daily threshold (§15.2–15.3). DAU = qualified users today;
+  WAU = users qualifying on ≥3 days in the current Monday–Sunday UTC week;
+  MAU = users qualifying on ≥15 days in the current UTC month.
+- **Authoritative source.** `activityevents` folded into the persisted
+  `engagementdaily` rows (one per owner/day, with counts and score).
+- **Calculation / denominator.** Qualification rates divide by **registered
+  users**, not by users seen in the period.
+- **Observation window.** Today (UTC), current Monday–Sunday week, current UTC
+  month; previous-period comparisons are returned alongside.
+- **Availability.** When the qualified block is missing or failed, the headline
+  is `null` with an explicit reason (`qualified_engagement_not_reported` /
+  `qualified_engagement_failed`) and is never inferred from raw activity.
+- **Diagnostics only.** `engagement.activityCounts` keeps the old any-event
+  counts (`usersWithAnyEventToday/7d/30d`), including logins. They are labels
+  for operators and are **not** displayed as an active-user metric; a
+  login-only account is counted there but never qualifies a day and is never
+  activated or retained by day-N retention.
 - **Dependencies.** Real users must use the product; there is no way to
   backfill, and no fabricated activity is ever inserted.
 
@@ -254,41 +263,45 @@ persist and that an unknown type is rejected instead of stored.
 
 **Status: Implemented. Persisted `FollowUp` records in Rayern; aggregate only.**
 
-Findings from the Rayern codebase:
+Originally Rayern had no follow-up model, field, route or event; the Action
+Centre was derived at read time and persisted nothing, so counting tasks or
+meetings as follow-ups would have fabricated adoption. The investigation is
+recorded in [`follow-up-gap-analysis.md`](./follow-up-gap-analysis.md). The
+feature is now built as follows.
 
-- There is **no** follow-up model, field, route or event. `server/src/models`
-  contains no follow-up entity; `actionCenterController` derives an action
-  centre from tasks, deliverables and meetings at read time and persists
-  nothing.
-- The word "follow-up" appears only in marketing copy, notification-settings
-  copy and a review-note placeholder. **The product does not define any record
-  as a follow-up.**
-- Existing records therefore cannot establish workspaces that "do" follow-ups,
-  and counting tasks, notes or meetings as follow-ups is explicitly not
-  allowed by the measurement contract.
+**Implemented** as a small, dedicated `followups` collection with a full write
+path, so adoption is genuine usage rather than a page view or a derived row:
 
-**Minimal proposed persistence (needs approval — deliberately not built):**
+1. **Model** `server/src/models/followUp.js`: `{ owner (required), workspace
+   (nullable), title (required), note, dueAt, reminderAt, status (Open/Done/
+   Cancelled), completedAt, cancelledAt, rescheduledAt, priority, client, lead,
+   project, task, deliverable, meeting }`. Every relationship is optional, so a
+   follow-up is fully standalone.
+2. **Endpoints** under `/api/v1/follow-ups`: list, read, create, update,
+   complete, reopen, cancel, reschedule, delete. Reads and writes resolve the
+   active workspace (workspace membership via `WorkspaceMember`/`Workspace.owner`)
+   and also verify each attached record's owner and parent chain (a task's
+   project, a project's client). Cross-account and cross-workspace access
+   returns 404 rather than leaking existence.
+3. **UI** at `/follow-ups`: standalone creation plus five optional relationship
+   selects (client, lead, project, task, deliverable); linked records are shown
+   as context chips, and deleted/unavailable links are displayed as such instead
+   of silently disappearing.
+4. **Events** `followup.created`, `followup.completed`, `followup.rescheduled`
+   and `followup.cancelled` are emitted after successful writes, so engagement
+   and retention see the action.
+5. **Adoption** is `FollowUp.distinct("owner")` over the shared eligible-
+   workspace denominator — identical semantics to §9, and the dashboard reports
+   it as available with source `followups.owner`.
 
-A follow-up has to be something a user actually performs, otherwise adoption
-would be a permanent, meaningless zero. The smallest change that would record
-genuine usage is:
-
-1. A durable action-centre disposition: `followUp.markedHandledAt` /
-   `followUp.snoozedUntil` on the underlying record, or a small
-   `followups` collection with `{ owner, sourceType, sourceId, dueAt,
-   handledAt }`.
-2. A single authenticated endpoint that writes the disposition
-   (`PATCH /api/v1/action-center/:type/:id/follow-up`), so the UI action and
-   the measurement come from the same write.
-3. An `activityevents` type `followup.handled`, emitted from that endpoint, so
-   engagement and retention see the action too.
-4. Adoption is then `distinct(owner)` of disposed follow-ups over
-   `eligibleWorkspaces` — identical semantics to §9.
-
-Until that exists, the dashboard reports Follow-ups as unavailable with
-`no_followup_source` and does not borrow another module's number. Building the
-model without a UI write path would produce a fabricated zero, so it is left as
-a product decision rather than implemented speculatively.
+**Residual limitation (documented, not hidden):** related models
+(Client/Lead/Project/Task/Deliverable/Meeting) store `owner` but no workspace.
+Workspace isolation for a *relationship* is therefore proven through owner
+identity plus the parent chain (project→client, task/deliverable→project), not
+through a workspace field on those records. A follow-up itself is strictly
+workspace-scoped. Workspace membership is provable from `WorkspaceMember` and
+`Workspace.owner`; a legacy workspace with neither is treated as inaccessible
+for scoped access rather than guessed.
 
 The full investigation (existing models, what is persisted vs derived, whether
 an existing model can be extended, and the smallest safe implementation plan)
@@ -365,12 +378,12 @@ accounts, subscriptions, service health or audit rows.
 
 ## 15. Qualified engagement (weighted score → qualification)
 
-**Status: Implemented and verified — Provisional. Weights, caps and the daily
-threshold are NOT product-approved.**
+**Status: Implemented and verified — approved, single authoritative definition.**
 
-This is a **second, stricter** definition reported alongside §7. It does not
-replace, rename or recalculate `engagement.dau/wau/mau`, which keep counting
-any recorded event.
+The weights, caps, daily threshold (10), WAU/MAU day rules and monthly bands
+below are the approved definition. This block is the source of the headline
+`engagement.dau/wau/mau` (§7); raw any-event counts survive only as labelled
+diagnostics.
 
 ### 15.1 Pipeline
 
@@ -452,15 +465,23 @@ a known limitation, not a hidden assumption.
 - Registered users is the denominator, so a brand-new account lowers rates
   until it qualifies — intended, and marked provisional while the period runs.
 
-### 15.7 Unresolved decisions (need product approval)
+### 15.7 Approved decisions
 
-1. The weight table above (relative importance of login vs. action).
-2. The daily threshold of 5 points.
-3. The 3-day WAU and 15-day MAU rules, and the 20/25 band boundaries.
-4. Whether logins should count at all, and whether caps should be per type or
-   per workspace.
-5. Whether the denominator should be all registered users or only accounts
-   active in the period.
+1. The weight table above (login 0.1; passive view 0.1; subscription 2;
+   task/meeting/document 2; lead/deliverable/task-complete/meeting-complete/
+   deliverable-submit 3; client/project-create/project-complete 4).
+2. Daily threshold **10 points**.
+3. WAU ≥3 qualifying days, MAU ≥15 qualifying days, and the 15/20/25 monthly
+   band boundaries (0–14, 15–19, 20–24, 25+).
+4. Logins count 0.1 and can never qualify a day on their own; caps are per
+   event type per user per day.
+5. The denominator is **all registered users**, not only accounts active in
+   the period.
+
+The three `followup.*` weights (1 / 3 / 0.5 / 0) were added with the Follow-up
+feature and are **not** part of that approved set; they remain provisional and
+are called out as such in §15.2. They do not affect any previously approved
+event weight.
 
 ### 15.8 Verification
 
@@ -469,7 +490,14 @@ an in-memory database and asserts: login-only days never qualify; a single
 core action does; repeated same-entity events count once; the per-type cap
 bounds repetition; WAU/MAU day-count rules; band placement is exhaustive and
 disjoint; daily scores persist with their counts; re-weighting re-scores stored
-history; and the existing general-activity DAU/WAU/MAU are unchanged.
+history; and the headline `engagement.dau/wau/mau` **equal** the qualified
+values while raw any-event counts appear only under `activityCounts`.
+
+The dashboard side is covered by `server/src/__tests__/qualifiedEngagement.test.ts`
+(qualified-only headline, explicit unavailable reason, diagnostics preserved)
+and `client/src/__tests__/retentionEngagement.test.tsx` (headline shows the
+qualified value, never the legacy any-event value, and cohorts render even when
+qualified engagement is unavailable).
 
 ## Summary
 
@@ -481,10 +509,10 @@ history; and the existing general-activity DAU/WAU/MAU are unchanged.
 | Funnel retained stage | Blocked | **Product decision** (§4) |
 | Weekly cohort retention | Implemented, verified | **Product approval** of the activity set |
 | Day-N retention | Implemented, verified | **Product approval** of the exact-day window |
-| DAU / WAU / MAU (general activity) | Implemented, verified | **Product approval** (incl. whether logins count) |
-| Qualified engagement (weighted DAU/WAU/MAU + bands) | Implemented, verified | **Product approval** of weights, threshold and band rules (§15) |
+| DAU / WAU / MAU | Implemented, verified — **one definition** (§7, §15) | None; weights/threshold approved |
+| Qualified engagement detail (weights, bands, diagnostics) | Implemented, verified | None (approved) |
 | Activity instrumentation | Implemented (+2 event types) | Observation time |
-| Module adoption (7) | Implemented, verified | — |
+| Module adoption (8, incl. Follow-ups) | Implemented, verified | — |
 | Follow-up adoption | Implemented | Aggregate only; no customer content |
 | Endpoint health | Blocked by configuration | `OTEL_ENABLED=true` + samples |
 | Synthetic monitoring | Blocked by configuration | An external probe schedule |

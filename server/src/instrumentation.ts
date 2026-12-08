@@ -240,18 +240,32 @@ export interface QualifiedEngagementDto {
 
 export interface EngagementDto {
   available: boolean
-  /** `no_activity_data_yet` | `not_reported` | `unrecognised_shape` | null */
+  /** `no_activity_data_yet` | `qualified_engagement_not_reported` | `not_reported` | `unrecognised_shape` | null */
   reason: string | null
+  /**
+   * The ONE authoritative active-user definition: these are the qualified
+   * weighted figures. Legacy any-event counts are never mapped here.
+   */
   dau: number | null
   wau: number | null
   mau: number | null
+  definitionVersion: string | null
+  qualification: {
+    timezone: string | null
+    dailyThreshold: number | null
+    wauMinDays: number | null
+    mauMinDays: number | null
+  } | null
+  /** Qualified users per UTC day (the same series as `qualified.daily`). */
   dailyActiveUsers: Array<{ date: string; count: number | null }>
+  /** Raw any-event counts — diagnostic only, never active-user metrics. */
+  activityCounts: {
+    usersWithAnyEventToday: number | null
+    usersWithAnyEvent7d: number | null
+    usersWithAnyEvent30d: number | null
+  } | null
   cohorts: EngagementCohort[]
-  /**
-   * Separate, stricter definition (weighted daily score → qualification).
-   * Additive: `dau`/`wau`/`mau` above remain the general-activity counts and
-   * are never recomputed from this block.
-   */
+  /** Full qualified detail (weights, caps, bands, periods). */
   qualified: QualifiedEngagementDto | null
 }
 
@@ -854,10 +868,9 @@ function normalizeQualifiedBands(raw: unknown): QualifiedEngagementBandsDto | nu
 }
 
 /**
- * Qualified engagement — a separate, stricter definition reported alongside
- * (never inside) the general-activity DAU/WAU/MAU. Values are passed through
- * exactly as Rayern reported them: missing/null stays null, and a period is
- * marked provisional unless Rayern says it is complete.
+ * Qualified engagement — the authoritative DAU/WAU/MAU definition. Values are
+ * passed through exactly as Rayern reported them: missing/null stays null, and
+ * a period is marked provisional unless Rayern says it is complete.
  */
 export function normalizeQualifiedEngagement(raw: unknown): QualifiedEngagementDto | null {
   const row = asObject(raw)
@@ -932,22 +945,16 @@ export function normalizeQualifiedEngagement(raw: unknown): QualifiedEngagementD
 }
 
 export function normalizeEngagement(raw: Record<string, unknown>): EngagementDto {
-  const reportedReason = readString(raw, ['reason', 'unavailableReason'])
-  const explicitAvailable = readBool(raw, ['available'])
+  const qualified = normalizeQualifiedEngagement(raw.qualifiedEngagement)
 
-  const dau = readNumber(raw, ['dau'])
-  const wau = readNumber(raw, ['wau'])
-  const mau = readNumber(raw, ['mau'])
-
+  // Headline DAU/WAU/MAU come ONLY from the qualified block. The legacy
+  // `raw.dau`/`raw.wau`/`raw.mau` (distinct owners with ≥1 event) are
+  // deliberately ignored so a stale snapshot cannot reintroduce the old
+  // definition through a fallback.
   const daily: Array<{ date: string; count: number | null }> = []
-  const dailySource = asArray(raw.dailyActiveUsers) ?? asArray(raw.daily) ?? asArray(raw.activeUsersSeries)
-  for (const entry of dailySource ?? []) {
-    const row = asObject(entry)
-    if (!row) continue
-    const date = readString(row, ['date', 'day'])
-    if (!date) continue
-    // Rayern emits `engagement.dailyActiveUsers[] = { date, users }`.
-    daily.push({ date, count: readNumber(row, ['users', 'count', 'activeUsers', 'value', 'dau']) })
+  for (const entry of qualified?.daily ?? []) {
+    if (!entry.date) continue
+    daily.push({ date: entry.date, count: entry.qualifiedUsers })
   }
 
   const cohorts: EngagementCohort[] = []
@@ -971,19 +978,41 @@ export function normalizeEngagement(raw: Record<string, unknown>): EngagementDto
     })
   }
 
-  const hasData = dau !== null || wau !== null || mau !== null || daily.length > 0 || cohorts.length > 0
-  const reason = reportedReason ?? (hasData ? null : 'not_reported')
-  const available = (explicitAvailable ?? isAvailableDefault(reason, hasData)) && hasData
+  const activityRow = asObject(raw.activityCounts)
+  const activityCounts = activityRow
+    ? {
+        usersWithAnyEventToday: readNumber(activityRow, ['usersWithAnyEventToday']),
+        usersWithAnyEvent7d: readNumber(activityRow, ['usersWithAnyEvent7d']),
+        usersWithAnyEvent30d: readNumber(activityRow, ['usersWithAnyEvent30d']),
+      }
+    : null
+
+  const available = qualified?.available === true || cohorts.length > 0
+  const reason = available
+    ? null
+    : (qualified?.reason ??
+        readString(raw, ['reason', 'unavailableReason']) ??
+        'qualified_engagement_not_reported')
 
   return {
     available,
-    reason: available ? null : (reason ?? 'not_reported'),
-    dau,
-    wau,
-    mau,
+    reason,
+    definitionVersion: qualified?.definitionVersion ?? readString(raw, ['definitionVersion']),
+    qualification: qualified
+      ? {
+          timezone: qualified.timezone,
+          dailyThreshold: qualified.dailyThreshold,
+          wauMinDays: qualified.wauMinDays,
+          mauMinDays: qualified.mauMinDays,
+        }
+      : null,
+    dau: qualified?.dau?.value ?? null,
+    wau: qualified?.wau?.value ?? null,
+    mau: qualified?.mau?.value ?? null,
     dailyActiveUsers: daily,
+    activityCounts,
     cohorts,
-    qualified: normalizeQualifiedEngagement(raw.qualifiedEngagement),
+    qualified,
   }
 }
 

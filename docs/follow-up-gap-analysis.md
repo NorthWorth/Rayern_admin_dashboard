@@ -1,11 +1,12 @@
 # Follow-up gap analysis
 
-**Status: investigation complete, implementation deliberately NOT started.**
+**Status: investigation complete; feature implemented (see §8).**
 
-Rayern has no follow-up record of any kind. This document records what exists
-today, what is persisted versus computed at read time, whether any existing
-model can safely support a standalone follow-up, and the smallest change that
-would — so the product decision can be made on facts rather than a guess.
+When this investigation began Rayern had no follow-up record of any kind. The
+sections below record what existed then, what was persisted versus computed at
+read time, and the smallest safe change. The feature has since been built; §8
+records what shipped, where it diverges from the original plan, and the
+residual workspace limitation.
 
 Scope: `server/` and `client/` (Rayern) plus the Founder Dashboard's
 `moduleAdoption` block.
@@ -164,9 +165,38 @@ Once the write path exists:
   only the current state can be counted, and overdue/median-time cannot be
   reconstructed historically.
 
-## 8. What was deliberately not done
+## 8. What was implemented
 
-No model, route, controller, event, UI or dashboard change for follow-ups was
-made. Creating a model with no UI write path would produce a permanent zero
-that looks like "nobody uses follow-ups" — a fabricated measurement. The
-decision to build it is the product's; this document is the input to it.
+A complete write path exists, so a stored follow-up always corresponds to a
+real user action and adoption cannot be a fabricated zero.
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Model | `server/src/models/followUp.js` | `owner` required; `workspace` nullable; `title` required; optional `note`, `dueAt`, `reminderAt`, `priority`; lifecycle `status` Open/Done/Cancelled with `completedAt`, `cancelledAt`, `rescheduledAt`; five optional refs (`client`, `lead`, `project`, `task`, `deliverable`) plus `meeting`. No required relationship. |
+| API | `/api/v1/follow-ups` | list, read, create, update, complete, reopen, cancel, reschedule, delete. |
+| Access control | `server/src/controllers/followUpController.js` | Owner + active-workspace filter. Every attached record is verified for owner and parent chain (project→client, task/deliverable→project). Cross-account or cross-workspace ids return 404. |
+| Events | `followup.created`, `followup.completed`, `followup.rescheduled`, `followup.cancelled` | Emitted after the write succeeds; `followup.created`/`completed` carry engagement weight 1/3, reschedule 0.5, cancel 0. |
+| UI | `client/src/pages/followUpsPage/` + `/follow-ups` route | Standalone creation (title only), five optional relationship selects, linked-context chips, unavailable/deleted links shown explicitly, loading/empty/error states. |
+| Dashboard | `dashboardMetricsController.computeModuleAdoption` | `FollowUp.distinct("owner")` over the shared eligible-workspace denominator; `moduleAdoption.followups` is now available with source `followups.owner`. |
+
+**Divergence from the §6 plan.** The shipped lifecycle is
+Open → Done → (reopen) and Open → Cancelled, with reschedule as a timestamped
+action, rather than a `Snoozed` status plus `snoozedUntil`. This keeps one
+honest "completed" state and one "cancelled" state; rescheduling is visible
+without pretending the follow-up is a different kind of record.
+`followup.snoozed` was therefore not added.
+
+**Residual limitation.** Related models store `owner` but no `workspace`.
+Workspace isolation for a *linked record* is therefore owner identity plus the
+parent chain, not a workspace field. The follow-up itself is strictly
+workspace-scoped, and workspace membership is proven from `WorkspaceMember` /
+`Workspace.owner`; a legacy workspace with neither is treated as inaccessible
+rather than guessed. This is documented in `measurement-status.md` §10.
+
+**Verification.** `server/scripts/followup-smoke.mjs` runs the real controller
+against an in-memory MongoDB (**27 checks**): standalone creation, each of the
+six optional relationships, cross-account and cross-workspace rejection,
+invalid ids, the full lifecycle (idempotent complete, reopen, reschedule no-op,
+cancel, invalid transition, delete), event counts, and a user with no workspace.
+`client/scripts/followUpRelations.test.mjs` (**8 checks**) covers the pure
+relationship/payload helpers.

@@ -89,6 +89,28 @@ function producerSnapshot(snapshotId: string, generatedAt: string) {
           { weekStart: '2026-11-02', usersRegistered: 60, retainedNextWeek: 30, retentionPct: 50 },
           { weekStart: '2026-11-09', usersRegistered: 44, retainedNextWeek: null, retentionPct: null },
         ],
+        // Authoritative DAU/WAU/MAU definition and its daily series.
+        qualifiedEngagement: {
+          available: true,
+          definitionVersion: '2026-12-04.v2',
+          provisional: true,
+          timezone: 'UTC',
+          registeredUsers: 420,
+          dailyThreshold: 10,
+          wauMinDays: 3,
+          mauMinDays: 15,
+          dau: { value: 88 },
+          wau: { value: 210 },
+          mau: { value: 350 },
+          daily: [
+            { date: '2026-11-17', qualifiedUsers: 84 },
+            { date: '2026-11-18', qualifiedUsers: 88 },
+          ],
+          monthlyBands: null,
+          weights: { 'client.created': 4 },
+          caps: { 'client.created': 5 },
+          limitations: [],
+        },
       },
       marketingConsent: { totalRegisteredUsers: 420, optedIn: 300, optedOut: 120 },
     },
@@ -102,10 +124,23 @@ describe('normalisers read the real producer field names', () => {
     expect(dto.topSources).toEqual([{ source: 'google', count: 300 }])
   })
 
-  it('maps engagement.dailyActiveUsers[].users', async () => {
+  it('derives the daily series and headline from the qualified block', async () => {
     const { normalizeEngagement } = await import('../instrumentation')
-    const dto = normalizeEngagement({ dailyActiveUsers: [{ date: '2026-11-18', users: 88 }] })
+    const dto = normalizeEngagement({
+      // Legacy any-event fields are ignored.
+      dau: 999,
+      dailyActiveUsers: [{ date: '2026-11-18', users: 999 }],
+      qualifiedEngagement: {
+        available: true,
+        registeredUsers: 420,
+        dailyThreshold: 10,
+        dau: { value: 88 },
+        daily: [{ date: '2026-11-18', qualifiedUsers: 88 }],
+      },
+    })
+
     expect(dto.dailyActiveUsers).toEqual([{ date: '2026-11-18', count: 88 }])
+    expect(dto.dau).toBe(88)
   })
 
   it('maps engagement.cohorts[].usersRegistered as cohort size', async () => {
