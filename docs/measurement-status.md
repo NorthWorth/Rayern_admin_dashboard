@@ -42,6 +42,12 @@ scheduler, holds no schedule and never triggers Rayern (see §13). The
   `server/src/utils/acquisitionSource.js` (recognised UTM source → recognised
   referrer domain → own site = Direct → any other host = Other referral → no
   evidence at all = Unknown). `topSources` is the top ten buckets by visitors.
+- **Dashboard display.** The Acquisition page labels and orders these buckets
+  (`client/src/lib/acquisitionSources.ts`) and divides by `visits30d` — not by
+  registrations. `topSources` counts **visitors**, so it is never labelled as a
+  sign-up count. A bucket with no attribution evidence stays "Unknown" and is
+  never renamed Direct. UTM campaign values are a separate dimension and are
+  not merged into these buckets.
 - **Observation window.** 30 UTC days.
 - **Availability.** Always available; per-bucket counts are 0 when a bucket has
   no visitors. A visitor with neither UTM nor referrer is **Unknown**, never
@@ -321,11 +327,15 @@ is in [`follow-up-gap-analysis.md`](./follow-up-gap-analysis.md).
 
 ## 12. Synthetic monitoring
 
-**Status: Blocked by configuration. The probe script exists, no schedule runs
-it.**
+**Status: Blocked by configuration. The probe script exists upstream, no
+schedule runs it.**
 
-- `server/scripts/synthetic-monitor.mjs` probes the deployed API and persists
-  results (`syntheticchecks`); the dashboard only displays what it recorded.
+- The probe lives in the **Rayern repository**, not this dashboard:
+  `server/scripts/synthetic-monitor.mjs`. It probes the deployed API and
+  persists results (`syntheticchecks`). This repository contains no probe
+  runner, no schedule and no direct writer for that collection.
+- The dashboard displays only the `syntheticMonitoring` block that arrives in
+  a snapshot, so a check is visible here only after the next successful push.
 - Required: `RAYERN_API_BASE_URL`, `MONGODB_URI` and a schedule.
 - **No schedule exists.** The retired Render scheduler is gone, and the GitHub
   Actions workflow only triggers the dashboard snapshot. The probe is therefore

@@ -138,7 +138,7 @@ export function RetentionPage() {
           subtitle="Accounts with a meaningful activity day exactly N days after their registration day, grouped by Monday-start UTC registration week"
           actions={
             dayN && dayN.available ? (
-              <Badge tone="green">Rayern reported</Badge>
+              <Badge tone="amber">Provisional — definition not approved</Badge>
             ) : (
               <Badge tone="neutral">Awaiting sync</Badge>
             )
@@ -309,8 +309,10 @@ export function RetentionPage() {
                 </div>
               )}
               <MetricNote>
-                Retention is next-week return within the cohort. An immature cohort shows “—” because its observation
-                window has not elapsed — that is missing data, not a 0% result.
+                Retention is next-week return within the cohort. This definition is implemented but not approved as a
+                business KPI: it counts any activity event, including a login, so it is not comparable with day-N
+                retention or activation. An immature cohort shows “—” because its observation window has not elapsed —
+                that is missing data, not a 0% result.
               </MetricNote>
             </CardBody>
           </Card>

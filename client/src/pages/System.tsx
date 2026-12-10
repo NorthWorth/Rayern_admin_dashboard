@@ -98,7 +98,7 @@ export function SystemPage() {
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2">
-          <CardHeader title="Request volume (24h)" subtitle="Requests per 30-minute window, with errors" />
+          <CardHeader title="Request volume (24h)" subtitle="Requests per hour, with errors" />
           <CardBody>
             {q.loading ? (
               <LoadingBlock rows={6} />
@@ -118,7 +118,7 @@ export function SystemPage() {
         </Card>
 
         <Card>
-          <CardHeader title="Latency percentiles" subtitle="Across the dashboard and Rayern APIs" />
+          <CardHeader title="Latency percentiles" subtitle="Dashboard backend requests over the last 24 hours" />
           <CardBody className="space-y-3">
             {q.data ? (
               (['p50', 'p90', 'p95', 'p99'] as const).map((k) => {
@@ -191,29 +191,6 @@ export function SystemPage() {
         ) : null}
       </Card>
 
-      <Card>
-        <CardHeader title="Recent failures" subtitle="Aggregated failures across services (24h)" />
-        {q.loading ? (
-          <CardBody><LoadingBlock rows={3} /></CardBody>
-        ) : q.error ? (
-          <ErrorState message={q.error} onRetry={q.refetch} />
-        ) : q.data ? (
-          <ul className="divide-y divide-ink-100">
-            {q.data.recentFailures.map((f) => (
-              <li key={f.id} className="flex items-start justify-between gap-4 px-4 py-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-ink-900">{f.service}</p>
-                  <p className="truncate text-xs text-ink-600">{f.message}</p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <p className="text-xs font-medium text-red-600">{formatNumber(f.count)}× recent</p>
-                  <p className="text-xs text-ink-500">{timeAgo(f.time)}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </Card>
     </div>
   )
 }
@@ -302,9 +279,10 @@ function DependencyConfigCard({
 }
 
 /**
- * External synthetic probe results (recorded by scripts/synthetic-monitor.mjs,
- * which must be scheduled externally). "No checks yet" is never reported as
- * healthy, and no uptime percentage is invented from missing history.
+ * External synthetic probe results. Rayern runs the probe and persists the
+ * checks; this dashboard only receives the `syntheticMonitoring` block in a
+ * snapshot. "No checks yet" is never reported as healthy, and no uptime
+ * percentage is invented from missing history.
  */
 function SyntheticCard({
   data,
@@ -340,7 +318,7 @@ function SyntheticCard({
                 ? 'The external probe script has not run against this environment yet, so there is nothing to report. Missing checks are not treated as healthy.'
                 : rayernReasonText(data.reason)
             }
-            required="Schedule scripts/synthetic-monitor.mjs with cron/CI and set RAYERN_API_BASE_URL (plus the database URI) in that environment."
+            required="Rayern's probe runner (server/scripts/synthetic-monitor.mjs in the Rayern repository) must be scheduled there with RAYERN_API_BASE_URL and MONGODB_URI set; results reach this dashboard only through the next snapshot's `syntheticMonitoring` block. This repository has no probe runner or schedule of its own."
           />
         ) : (
           <>
@@ -380,7 +358,7 @@ function SyntheticCard({
               </span>
             </div>
             <p className="text-xs leading-relaxed text-ink-500">
-              {note ?? 'Results come from the synthetic probe script, which must be run by a scheduler outside this dashboard — the dashboard only displays what it recorded.'}{' '}
+              {note ?? 'Results are produced by Rayern\u2019s external probe and travel here in the snapshot — the dashboard only displays what it received.'}{' '}
               Until that external run is configured and verified, these checks are not continuous monitoring, and no historical
               uptime percentage is claimed.
             </p>
@@ -467,6 +445,13 @@ function SyncStatusCard({
             ) : null}
 
             {sync.evidence ? <p className="text-xs leading-relaxed text-ink-500">{sync.evidence}</p> : null}
+
+            <p className="text-xs leading-relaxed text-ink-500">
+              Schedule owner: the GitHub Actions workflow in the Rayern repository (wake-up → snapshot → this ingestion). Its
+              workflow status is not connected here, so scheduling itself is{' '}
+              <span className="font-medium text-ink-700">not measured</span> — snapshot freshness above is the only current
+              signal. A successful wake-up does not prove the data shown here is fresh.
+            </p>
 
             {showPullHistory && pull ? (
               <div className="rounded-md border border-ink-200 bg-ink-50 px-3 py-2 text-xs leading-relaxed text-ink-600">

@@ -152,11 +152,17 @@ export function ActivityPage() {
       </Card>
 
       <div className="rounded-lg border border-ink-200 bg-white px-4 py-3 text-xs text-ink-500">
-        Need the raw administrative table with search across metadata? It lives on the{' '}
-        <Link to="/audit" className="font-medium text-champagne-700 hover:text-champagne-800">
-          Audit log
-        </Link>{' '}
-        page.
+        <p>
+          The feed shows the newest 500 recorded events, newest first. Filters run on the server, so a narrow filter can
+          hide older events that fall outside that window.
+        </p>
+        <p className="mt-1">
+          Need the raw administrative table with search across metadata? It lives on the{' '}
+          <Link to="/audit" className="font-medium text-champagne-700 hover:text-champagne-800">
+            Audit log
+          </Link>{' '}
+          page.
+        </p>
       </div>
     </div>
   )

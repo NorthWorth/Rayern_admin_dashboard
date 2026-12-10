@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { SearchInput } from '../components/SearchInput'
 import { Badge, StatusBadge } from '../components/ui/Badge'
@@ -33,8 +33,6 @@ export function ErrorsPage() {
   const [clearBusy, setClearBusy] = useState(false)
   const [clearMessage, setClearMessage] = useState<string | null>(null)
   const debouncedSearch = useDebouncedValue(search)
-
-  useEffect(() => {}, [debouncedSearch])
 
   const listQ = useQuery(
     () => errorsService.list({ search: debouncedSearch, severity }),

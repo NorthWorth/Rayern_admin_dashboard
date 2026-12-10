@@ -32,6 +32,7 @@ import {
 } from './db'
 import { authenticate, requireAdmin, rateLimit } from './auth'
 import { recordAudit } from './audit'
+import { ensureStableJwtSecret } from './jwtSecret'
 
 import authRoutes from './routes/auth'
 import usersRoutes from './routes/users'
@@ -212,6 +213,22 @@ async function start(): Promise<void> {
     await startEmbeddedDbIfConfigured()
     await initDb()
     setDbReady(true)
+    // A token must keep verifying across restarts and instances. When
+    // ADMIN_JWT_SECRET is unset the generated secret is persisted once instead
+    // of changing on every boot (see jwtSecret.ts). Never fatal.
+    try {
+      const secret = await ensureStableJwtSecret()
+      if (secret.source !== 'environment') {
+        console.log(
+          `[dashboard-api] ADMIN_JWT_SECRET is not set — reusing the persisted generated secret (${secret.source}). Set it explicitly in production.`,
+        )
+      }
+    } catch (err) {
+      console.error(
+        '[dashboard-api] could not persist the generated JWT secret; sessions will end on restart:',
+        err instanceof Error ? err.message : err,
+      )
+    }
     await bootstrapAdmin()
   } catch (err) {
     setDbReady(false)

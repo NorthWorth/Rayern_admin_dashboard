@@ -215,7 +215,11 @@ describe('System — synthetic monitoring', () => {
 
     await waitFor(() => expect(screen.getByText('No synthetic checks recorded')).toBeInTheDocument())
     expect(screen.getByText(/Missing checks are not treated as healthy/)).toBeInTheDocument()
-    expect(screen.getByText(/Schedule scripts\/synthetic-monitor\.mjs/)).toBeInTheDocument()
+    // The probe lives in the Rayern repository, not this one.
+    expect(
+      screen.getByText(/server\/scripts\/synthetic-monitor\.mjs in the Rayern repository/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/This repository has no probe runner or schedule of its own/)).toBeInTheDocument()
     // No fabricated check rows.
     expect(screen.queryByText('Up')).not.toBeInTheDocument()
   })

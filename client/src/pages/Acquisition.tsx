@@ -11,6 +11,7 @@ import { usePageRefresh } from '../hooks/usePageRefresh'
 import { platformMetricsService } from '../services/platformMetrics'
 import { rayernService } from '../services/rayern'
 import { completeDailySeries, groupByMonth, groupByWeek, summariseTrend } from '../lib/period'
+import { buildSourceBreakdown } from '../lib/acquisitionSources'
 import { formatCount, formatDate, formatNumber, rayernReasonText, timeAgo } from '../lib/utils'
 
 type Grouping = 'daily' | 'weekly' | 'monthly'
@@ -43,6 +44,12 @@ export function AcquisitionPage() {
   const series = useMemo(() => completeDailySeries(metricsQ.data?.registrationsTrend ?? []), [metricsQ.data])
   const summary = useMemo(() => summariseTrend(series, period), [series, period])
   const trendDays = series.length
+
+  // Display-only mapping of Rayern's normalised buckets (see lib/acquisitionSources).
+  const sourceRows = useMemo(
+    () => buildSourceBreakdown(funnel?.topSources ?? [], funnel?.visits30d ?? null),
+    [funnel],
+  )
 
   const windowed = useMemo(() => {
     if (trendDays === 0) return []
@@ -269,11 +276,11 @@ export function AcquisitionPage() {
       </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {funnel && funnel.topSources.length > 0 ? (
+        {sourceRows.length > 0 ? (
           <Card>
             <CardHeader
               title="Acquisition sources"
-              subtitle="First-touch referrer hostname reported with converted sign-ups"
+              subtitle="Distinct visitors in the last 30 days, by normalised first-touch source"
             />
             <CardBody>
               <div className="overflow-x-auto">
@@ -281,19 +288,17 @@ export function AcquisitionPage() {
                   <thead>
                     <tr className="border-b border-ink-200 bg-ivory-50 text-left text-[11px] font-semibold uppercase tracking-wide text-ink-500">
                       <th scope="col" className="px-3 py-2.5">Source</th>
-                      <th scope="col" className="px-3 py-2.5 text-right">Sign-ups</th>
-                      <th scope="col" className="px-3 py-2.5 text-right">Share</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">Visitors</th>
+                      <th scope="col" className="px-3 py-2.5 text-right">Share of visits</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {funnel.topSources.map((s) => (
-                      <tr key={s.source} className="border-b border-ink-100 last:border-0">
-                        <td className="px-3 py-2.5 font-medium text-ink-800">{s.source}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatNumber(s.count)}</td>
+                    {sourceRows.map((s) => (
+                      <tr key={s.key} className="border-b border-ink-100 last:border-0">
+                        <td className="px-3 py-2.5 font-medium text-ink-800">{s.label}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-ink-700">{formatNumber(s.visitors)}</td>
                         <td className="px-3 py-2.5 text-right tabular-nums text-ink-600">
-                          {funnel.registrations30d !== null && funnel.registrations30d > 0
-                            ? `${((s.count / funnel.registrations30d) * 100).toFixed(1)}%`
-                            : '—'}
+                          {s.sharePct === null ? '—' : `${s.sharePct.toFixed(1)}%`}
                         </td>
                       </tr>
                     ))}
@@ -301,8 +306,10 @@ export function AcquisitionPage() {
                 </table>
               </div>
               <MetricNote>
-                Share is measured against registrations in the same 30-day window; it is undefined (—) when that
-                denominator is zero or unknown. Non-hostname values are bucketed by Rayern as <code>(other)</code>.
+                Each visitor is counted once, under the source of their first touch. Share divides by visits in the same
+                30-day window ({formatCount(funnel?.visits30d)}), so it is undefined (—) when that total is zero or
+                unknown. UTM campaign values stay a separate dimension and are not merged into these buckets. A visitor
+                with no attribution evidence is <span className="font-medium text-ink-700">Unknown</span> — never Direct.
               </MetricNote>
             </CardBody>
           </Card>
@@ -311,10 +318,10 @@ export function AcquisitionPage() {
             title="Acquisition source breakdown"
             reason={
               funnel
-                ? 'No attributable sources have been recorded for this window — no first-touch referrer or UTM values have arrived with sign-ups yet.'
+                ? 'No first-touch source buckets have been recorded for this window — no visit has carried a UTM source or referrer yet.'
                 : funnelReason
             }
-            required="First-touch referrer/UTM captured at registration and reported in Rayern’s `funnel.topSources`."
+            required="First-party visit beacons with a first-touch UTM source or referrer host, reported by Rayern in `funnel.topSources`."
           />
         )}
         <Card>

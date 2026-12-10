@@ -311,6 +311,15 @@ export async function initDb(): Promise<void> {
       last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     )`)
 
+  // Durable, non-secret configuration the API derives for itself. Currently one
+  // row: the generated admin JWT secret, so sessions survive a restart or a
+  // second instance when ADMIN_JWT_SECRET is not set (see jwtSecret.ts).
+  await query(`CREATE TABLE IF NOT EXISTS dashboard_settings (
+      key        TEXT PRIMARY KEY,
+      value      TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
+
   await query(`CREATE TABLE IF NOT EXISTS audit_events (
       id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       actor      TEXT NOT NULL,

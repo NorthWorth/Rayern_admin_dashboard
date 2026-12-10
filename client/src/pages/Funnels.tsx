@@ -59,6 +59,14 @@ export function FunnelsPage() {
 
   const totalRegistered = usersQ.data?.totalUsers ?? null
   const paid = revenueQ.data?.kind === 'populated' ? revenueQ.data.billing.activePaidSubscribers : null
+  const onboardingAvailable = onboarding !== null && onboarding.available
+  const onboardingReason = onboarding === null
+    ? rayernReasonText('not_reported')
+    : !onboarding.available
+      ? 'Rayern reported the onboarding aggregate as unavailable for this snapshot, so no completion count exists.'
+      : onboarding.completionRatePct === null
+        ? 'The completion rate is not computable: the snapshot reports 0 total accounts.'
+        : undefined
 
   const registeredValue = funnel?.registrations30d ?? totalRegistered
 
@@ -103,23 +111,20 @@ export function FunnelsPage() {
       name: 'Onboarding completed',
       definition:
         'Accounts whose `onboarding.completedAt` is set — the full checklist (email verified, first client, first project, first task) is done. Partially completed onboarding is not counted.',
-      state: onboarding !== null && onboarding.available ? 'measured' : 'unavailable',
+      state: onboardingAvailable && onboarding?.completedAccounts != null ? 'measured' : 'unavailable',
       value:
-        onboarding !== null && onboarding.completedAccounts !== null
+        onboardingAvailable && onboarding?.completedAccounts != null
           ? formatNumber(onboarding.completedAccounts)
           : '—',
       detail:
-        onboarding !== null && onboarding.completedAccounts !== null
-          ? onboarding.completionRatePct === null
-            ? 'Aggregate from the synchronized snapshot'
-            : `${onboarding.completionRatePct.toFixed(1)}% of ${formatNumber(onboarding.totalAccounts ?? 0)} accounts · ${formatNumber(onboarding.completed30d ?? 0)} in the last 30 days`
+        onboardingAvailable && onboarding?.completedAccounts != null
+          ? `${onboarding.completedAccounts != null ? formatNumber(onboarding.completedAccounts) : '—'} of ${onboarding.totalAccounts == null ? '—' : formatNumber(onboarding.totalAccounts)} accounts · completion rate ${
+              onboarding.completionRatePct === null ? '—' : `${onboarding.completionRatePct.toFixed(1)}%`
+            } · ${onboarding.completed30d == null ? '—' : formatNumber(onboarding.completed30d)} completed in the last 30 days`
           : undefined,
-      reason:
-        onboarding !== null && onboarding.available
-          ? undefined
-          : 'Rayern has not reported an onboarding-completion aggregate in the synchronized snapshot yet.',
+      reason: onboardingReason,
       required:
-        onboarding !== null && onboarding.available
+        onboardingAvailable
           ? undefined
           : 'The `onboarding` block in Rayern’s metrics payload (derived server-side from `onboarding.completedAt`).',
       denomLabel: 'accounts',
@@ -257,9 +262,15 @@ export function FunnelsPage() {
       {/* -------- Authoritative activation (Rayern `activation` block) -------- */}
       <Card>
         <CardHeader
-          title="Activation (authoritative definition)"
+          title="Activation (implemented calculation — proposed definition)"
           subtitle={`Accounts registered at least ${activation?.window.activationWindowDays ?? 14} days ago whose first meaningful product action landed within ${activation?.window.activationWindowDays ?? 14} days of registration`}
-          actions={activation ? <Badge tone="green">Rayern reported</Badge> : <Badge tone="neutral">Awaiting sync</Badge>}
+          actions={
+            activation ? (
+              <Badge tone="amber">Proposed — not an approved KPI</Badge>
+            ) : (
+              <Badge tone="neutral">Awaiting sync</Badge>
+            )
+          }
         />
         <CardBody className="space-y-4">
           {instQ.loading ? (
@@ -342,11 +353,14 @@ export function FunnelsPage() {
               ) : null}
 
               <MetricNote>
-                Activation means creating a client, project, task, lead, meeting, document or deliverable (or a recorded
-                `user.first_*` event) within 14 days of registration. Logins, registration, onboarding completion and subscription
-                events do not count, and repeat activity on the same day cannot double count. Registrations younger than the window
-                are reported separately as immature — they are excluded from the denominator, never counted as failed activations.
-                Cohort window {activation.window.cohortDays} days · definitions {activation.definitionsVersion}.
+                State of this metric: the calculation is <span className="font-medium text-ink-700">implemented</span> and runs on
+                persisted records, but the definition is <span className="font-medium text-ink-700">proposed</span> and has not
+                been approved as a business KPI. Activation means creating a client, project, task, lead, meeting, document or
+                deliverable (or a recorded `user.first_*` event) within 14 days of registration. Logins, registration, onboarding
+                completion and subscription events do not count, and repeat activity on the same day cannot double count.
+                Registrations younger than the window are reported separately as immature — they are excluded from the denominator,
+                never counted as failed activations. Cohort window {activation.window.cohortDays} days · definitions{' '}
+                {activation.definitionsVersion}.
               </MetricNote>
             </>
           )}
@@ -355,9 +369,9 @@ export function FunnelsPage() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <UnavailablePanel
-          title="Stage definitions are provisional"
-          reason="Activation and retention definitions must be agreed with the product before they are treated as authoritative business KPIs. The proposed activation definition above is a proposal, not a measurement."
-          required="Sign-off on the activation definition, then the event instrumentation described on each unavailable stage."
+          title="Activation is not an approved business KPI yet"
+          reason="The activation calculation above is implemented and measured, but its definition is proposed. It must not be quoted as an agreed business KPI until the product approves it."
+          required="Product sign-off on the activation definition (window and qualifying actions), then the instrumentation named on each unavailable stage."
         />
         <div className="rounded-lg border border-ink-200 bg-white px-4 py-4">
           <p className="text-sm font-medium text-ink-800">Related data</p>
