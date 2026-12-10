@@ -30,6 +30,11 @@ import {
   type SourceWrite,
 } from './rayernSources'
 import { sanitizeSourceError } from './syncDiagnostics'
+import {
+  parseWaitlistSegment,
+  storeWaitlistSegment,
+  type WaitlistSegment,
+} from './waitlistAudience'
 
 export interface IngestionStatus {
   enabled: boolean
@@ -198,6 +203,8 @@ export function buildSourceWriters(
   blocks: InstrumentationBlocks,
   present: InstrumentationKey[],
   analytics: Pick<AnalyticsExtraction, 'blocks' | 'meta' | 'metaPresent' | 'present'>,
+  waitlist: WaitlistSegment,
+  snapshotMeta: { snapshotId: string | null; generatedAt: string | null } = { snapshotId: null, generatedAt: null },
 ): SourceWrite[] {
   const writers: SourceWrite[] = []
 
@@ -227,6 +234,24 @@ export function buildSourceWriters(
       write: async (tx) => {
         const stored = await storeAnalytics(analytics, tx)
         return { records: stored.length, rowErrors: [], sections: stored }
+      },
+    })
+  }
+
+  // Waitlist rows are valid individually; invalid rows were dropped and
+  // counted during parsing, so this source never fails because of one bad row.
+  // Only present segments are planned — an omitted one keeps its last copy.
+  if (waitlist.present) {
+    writers.push({
+      source: 'waitlist',
+      write: async (tx) => {
+        const stored = await storeWaitlistSegment(
+          waitlist,
+          snapshotMeta.snapshotId,
+          snapshotMeta.generatedAt,
+          tx,
+        )
+        return { records: stored.records, rowErrors: [] }
       },
     })
   }
@@ -336,7 +361,20 @@ export async function ingestRayernSnapshot(raw: unknown): Promise<IngestionResul
       )
     }
 
-    const allWriters = buildSourceWriters(data, blocks, present, analytics)
+    // The waitlist segment lives at the snapshot root and is read from the raw
+    // receipt (the aggregate schema strips unknown keys by design).
+    const waitlist = parseWaitlistSegment(unwrapped.value)
+    if (waitlist.present) {
+      console.log(
+        `[rayern-ingestion] waitlist segment: ${waitlist.summary.subscribed} subscribed, ` +
+          `${waitlist.summary.unsubscribed} not subscribed, ${waitlist.dropped} row(s) dropped`,
+      )
+    }
+
+    const allWriters = buildSourceWriters(data, blocks, present, analytics, waitlist, {
+      snapshotId,
+      generatedAt: data.generatedAt ?? null,
+    })
     const alreadyPersisted = new Set(
       Object.entries(existing?.sources ?? {})
         .filter(([, value]) => value?.ok === true)
@@ -600,7 +638,11 @@ export async function retrySnapshotSource(source: string): Promise<{
 
   const { blocks, present } = extractInstrumentation(row.payload)
   const analytics = extractAnalytics(row.payload)
-  const writer = buildSourceWriters(parsed.data, blocks, present, analytics).find((w) => w.source === source)
+  const waitlist = parseWaitlistSegment(row.payload)
+  const writer = buildSourceWriters(parsed.data, blocks, present, analytics, waitlist, {
+    snapshotId: row.snapshot_id,
+    generatedAt: parsed.data.generatedAt ?? null,
+  }).find((w) => w.source === source)
   if (!writer) {
     return {
       ok: false,

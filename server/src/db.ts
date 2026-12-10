@@ -547,4 +547,30 @@ export async function initDb(): Promise<void> {
       synced_at       TIMESTAMPTZ NOT NULL DEFAULT now()
     )`)
   await query(`CREATE INDEX IF NOT EXISTS idx_rayern_audience_consent ON rayern_audience (consent_opted_in, status)`)
+
+  // Waitlist segment carried by the founder snapshot. Rows and the state row
+  // are replaced together, so the list and its counts can never disagree.
+  await query(`CREATE TABLE IF NOT EXISTS rayern_waitlist_subscribers (
+      email             TEXT PRIMARY KEY,
+      name              TEXT,
+      source            TEXT NOT NULL DEFAULT 'other',
+      joined_at         TIMESTAMPTZ,
+      subscribed        BOOLEAN NOT NULL,
+      unsubscribed_at   TIMESTAMPTZ,
+      synced_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_rayern_waitlist_joined ON rayern_waitlist_subscribers (joined_at)`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_rayern_waitlist_subscribed ON rayern_waitlist_subscribers (subscribed)`)
+  await query(`CREATE TABLE IF NOT EXISTS rayern_waitlist_state (
+      id            INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+      snapshot_id   TEXT,
+      generated_at  TEXT,
+      received_at   TIMESTAMPTZ,
+      total         INTEGER NOT NULL DEFAULT 0,
+      subscribed    INTEGER NOT NULL DEFAULT 0,
+      unsubscribed  INTEGER NOT NULL DEFAULT 0,
+      dropped       INTEGER NOT NULL DEFAULT 0,
+      declared      JSONB,
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
 }

@@ -5,7 +5,10 @@ import type {
   AdminUsersPage,
   CampaignComposePayload,
   CampaignPreviewResponse,
+  CampaignSegmentAudience,
   CampaignSendResponse,
+  WaitlistAudienceResponse,
+  WaitlistFilters,
 } from '../lib/types'
 
 /**
@@ -223,5 +226,67 @@ export const campaignsService = {
       body: payload,
     })
     return unwrap(response)
+  },
+
+  /**
+   * `GET /marketing/waitlist` — the waitlist segment from the founder snapshot,
+   * with its stored summary, snapshot date and the live recipient count after
+   * unsubscribes, suppression and dedupe. Dashboard backend, not Rayern.
+   */
+  async waitlistAudience(filters: WaitlistFilters = {}): Promise<WaitlistAudienceResponse> {
+    if (USE_DEMO_DATA) {
+      return delay({
+        measured: false,
+        summary: null,
+        dropped: null,
+        declared: null,
+        snapshot: null,
+        message: 'Demo mode: no snapshot has been received, so the waitlist is not measured.',
+        items: [],
+        recipients: null,
+      })
+    }
+    const query = buildQuery({
+      sources: filters.sources && filters.sources.length > 0 ? filters.sources.join(',') : undefined,
+      joinedFrom: filters.joinedFrom,
+      joinedTo: filters.joinedTo,
+      search: filters.search,
+    })
+    return apiRequest<WaitlistAudienceResponse>(`/marketing/waitlist${query}`)
+  },
+
+  /**
+   * `POST /marketing/campaigns/send` with a segment audience — the dashboard's
+   * own send path. It resolves the segments server-side (accounts + waitlist),
+   * re-checks suppression, and reuses the existing batching and tracking.
+   */
+  async sendSegment(payload: {
+    subject: string
+    message: string
+    bodyType?: 'text' | 'html'
+    type?: 'update' | 'announcement' | 'promotion' | 'notice'
+    audience: CampaignSegmentAudience
+    idempotencyKey?: string
+  }): Promise<CampaignSendResponse> {
+    if (USE_DEMO_DATA) {
+      const accepted = 1
+      return delay({
+        duplicate: false,
+        campaign: {
+          id: `cmp_demo_${Date.now().toString(36)}`,
+          status: 'completed',
+          subject: payload.subject,
+          audience: { type: 'all_eligible' },
+          totals: { resolved: accepted, accepted, failed: 0, skipped: 0 },
+          accepted: [],
+          failed: [],
+          skipped: [],
+        },
+      })
+    }
+    return apiRequest<CampaignSendResponse>('/marketing/campaigns/send', {
+      method: 'POST',
+      body: { bodyType: 'html', type: 'promotion', ...payload },
+    })
   },
 }

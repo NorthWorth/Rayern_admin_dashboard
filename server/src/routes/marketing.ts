@@ -28,6 +28,14 @@ import { recordAudit, adminActor } from '../audit'
 import { sanitizeEmailHtml, wrapHtmlFragment, senderIdentity } from '../emailer'
 import { deliverEmail, expansionMessageCount, findCompletedGroup } from '../emailDelivery'
 import { checkQuota } from '../emailUsage'
+import {
+  WAITLIST_SOURCES,
+  listWaitlistSubscribers,
+  readWaitlistStatus,
+  resolveWaitlistAudience,
+  type WaitlistFilters,
+  type WaitlistSource,
+} from '../waitlistAudience'
 import type { Request, Response, NextFunction } from 'express'
 
 const router = Router()
@@ -401,7 +409,163 @@ router.patch('/consent/:accountId', async (req: Request, res: Response, next: Ne
   }
 })
 
+/* -------------------------------- Waitlist -------------------------------- */
+
+const WAITLIST_SOURCE_VALUES = WAITLIST_SOURCES as readonly string[]
+
+/** Parses comma-separated source filters; an unknown source is a 400. */
+function parseWaitlistSources(raw: string | undefined): WaitlistSource[] | undefined {
+  if (!raw) return undefined
+  const values = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+  if (values.length === 0) return undefined
+  const invalid = values.filter((v) => !WAITLIST_SOURCE_VALUES.includes(v))
+  if (invalid.length > 0) {
+    throw Object.assign(new Error(`Unknown waitlist source: ${invalid.join(', ')}`), { status: 400 })
+  }
+  return values as WaitlistSource[]
+}
+
+const WaitlistQuery = z.object({
+  sources: z.string().max(400).optional(),
+  source: z.string().max(200).optional(),
+  joinedFrom: z.string().max(40).optional(),
+  joinedTo: z.string().max(40).optional(),
+  search: z.string().max(200).optional(),
+  includeAccounts: z.enum(['1', '0', 'true', 'false']).optional(),
+})
+
+/**
+ * GET /marketing/waitlist — the waitlist segment carried by the founder
+ * snapshot. `measured: false` means the segment has never arrived; the counts
+ * are then null, never zero. `recipients.afterDedupe` is the live number that
+ * would receive the email after unsubscribes, suppression and dedupe against
+ * the synchronized account audience.
+ */
+router.get('/waitlist', async (req, res, next) => {
+  try {
+    const parsed = WaitlistQuery.safeParse(req.query)
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid waitlist query' })
+      return
+    }
+    const q = parsed.data
+    let sources: WaitlistSource[] | undefined
+    try {
+      sources = parseWaitlistSources(q.sources ?? q.source)
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid waitlist source' })
+      return
+    }
+    const filters: WaitlistFilters = {
+      sources,
+      joinedFrom: q.joinedFrom,
+      joinedTo: q.joinedTo,
+      search: q.search,
+    }
+    const includeAccounts = q.includeAccounts === '1' || q.includeAccounts === 'true'
+
+    const [status, resolved, accountEmails] = await Promise.all([
+      readWaitlistStatus(),
+      resolveWaitlistAudience(filters),
+      includeAccounts ? mailableEmails() : Promise.resolve([]),
+    ])
+
+    const overlap = new Set(
+      accountEmails.map((email) => email.toLowerCase()).filter((email) => resolved.eligible.some((e) => e.toLowerCase() === email)),
+    ).size
+
+    res.json({
+      measured: status.measured,
+      summary: status.measured ? status.summary : null,
+      dropped: status.measured ? status.dropped : null,
+      declared: status.measured ? status.declared : null,
+      snapshot: status.measured ? status.snapshot : null,
+      message: status.measured
+        ? null
+        : 'The latest snapshot did not include the waitlist segment, so waitlist counts are not measured. They are not shown as zero.',
+      items: status.measured ? await listWaitlistSubscribers(filters) : [],
+      recipients: status.measured
+        ? {
+            eligible: resolved.eligible.length,
+            afterDedupe: resolved.eligible.length + accountEmails.length - overlap,
+            overlapWithAccounts: overlap,
+            excluded: resolved.excluded,
+            includeAccounts,
+          }
+        : null,
+    })
+  } catch (err) {
+    next(err)
+  }
+})
+
 /* ------------------------------- Campaigns -------------------------------- */
+
+/**
+ * Audience selection for dashboard-sent campaigns. `accounts` keeps the
+ * existing consent-gated synchronized audience; `waitlist` adds the waitlist
+ * segment. Both can be combined — the union is deduped by email before sending.
+ */
+const WaitlistFilterBody = z.object({
+  sources: z.array(z.enum(WAITLIST_SOURCES)).max(9).optional(),
+  joinedFrom: z.string().max(40).optional(),
+  joinedTo: z.string().max(40).optional(),
+  search: z.string().trim().max(200).optional(),
+})
+
+const LocalAudienceBody = z.object({
+  segments: z.array(z.enum(['accounts', 'waitlist'])).min(1).max(2).default(['accounts']),
+  waitlist: WaitlistFilterBody.optional(),
+})
+
+type LocalAudience = z.infer<typeof LocalAudienceBody>
+
+interface ResolvedCampaignAudience {
+  /** One entry per email, deduped across every selected segment. */
+  emails: string[]
+  accounts: number
+  waitlist: { eligible: number; excluded: { unsubscribed: number; suppressed: number } } | null
+}
+
+/**
+ * Resolves the selected segments into one deduped recipient list. Suppression
+ * is re-read here at resolve time, so an unsubscribe after the snapshot still
+ * removes the address.
+ */
+async function resolveCampaignAudience(audience?: LocalAudience): Promise<ResolvedCampaignAudience> {
+  const segments = audience?.segments ?? ['accounts']
+  const seen = new Set<string>()
+  const emails: string[] = []
+  let accounts = 0
+  let waitlist: ResolvedCampaignAudience['waitlist'] = null
+
+  if (segments.includes('accounts')) {
+    const list = await mailableEmails()
+    accounts = list.length
+    for (const email of list) {
+      const key = email.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      emails.push(email)
+    }
+  }
+
+  if (segments.includes('waitlist')) {
+    const resolved = await resolveWaitlistAudience(audience?.waitlist ?? {})
+    waitlist = { eligible: resolved.eligible.length, excluded: resolved.excluded }
+    for (const email of resolved.eligible) {
+      const key = email.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      emails.push(email)
+    }
+  }
+
+  return { emails, accounts, waitlist }
+}
 
 const CampaignBody = z.object({
   subject: z.string().trim().min(1).max(300),
@@ -417,7 +581,7 @@ const CampaignBody = z.object({
  */
 router.post('/campaigns/preview', async (req, res, next) => {
   try {
-    const parsed = CampaignBody.safeParse(req.body)
+    const parsed = CampaignBody.extend({ audience: LocalAudienceBody.optional() }).safeParse(req.body)
     if (!parsed.success) {
       const first = parsed.error.issues[0]
       res.status(400).json({ error: first ? `${first.path.join('.')}: ${first.message}` : 'Invalid request' })
@@ -428,6 +592,7 @@ router.post('/campaigns/preview', async (req, res, next) => {
     const storedBody = isHtml ? sanitizeEmailHtml(body.message) : body.message
 
     const audience = await audienceSummary()
+    const resolved = body.audience ? await resolveCampaignAudience(body.audience) : null
     res.json({
       subject: body.subject,
       bodyType: body.bodyType,
@@ -438,6 +603,15 @@ router.post('/campaigns/preview', async (req, res, next) => {
       /** Full document for sandboxed iframe preview (html mode only). */
       wrappedHtml: isHtml ? wrapHtmlFragment(storedBody) : null,
       audience,
+      ...(resolved
+        ? {
+            recipients: {
+              eligible: resolved.emails.length,
+              accounts: resolved.accounts,
+              waitlist: resolved.waitlist,
+            },
+          }
+        : {}),
     })
   } catch (err) {
     next(err)
@@ -454,7 +628,10 @@ router.post('/campaigns/preview', async (req, res, next) => {
  */
 router.post('/campaigns/send', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const parsed = CampaignBody.extend({ idempotencyKey: z.string().uuid().optional() }).safeParse(req.body)
+    const parsed = CampaignBody.extend({
+      idempotencyKey: z.string().uuid().optional(),
+      audience: LocalAudienceBody.optional(),
+    }).safeParse(req.body)
     if (!parsed.success) {
       const first = parsed.error.issues[0]
       res.status(400).json({ error: first ? `${first.path.join('.')}: ${first.message}` : 'Invalid request' })
@@ -499,14 +676,38 @@ router.post('/campaigns/send', async (req: Request, res: Response, next: NextFun
           uncertain: existing.uncertain,
           failed: existing.failed,
         },
+        campaign: {
+          id: sendGroupId,
+          status: (c?.status ?? (existing.allAccepted ? 'sent' : 'queued')) as 'sent' | 'queued',
+          subject: c?.subject ?? body.subject,
+          audience: body.audience ?? { segments: ['accounts'] },
+          totals: {
+            resolved: c?.audience_count ?? existing.accepted,
+            accepted: existing.accepted,
+            failed: existing.failed,
+            skipped: 0,
+          },
+          accepted: [],
+          failed: [],
+          skipped: [],
+          excluded: null,
+          completedAt: (c?.sent_at ?? new Date()).toISOString(),
+        },
       })
       return
     }
 
-    const audience = await mailableEmails()
+    // The selected segments are resolved SERVER-SIDE: accounts keep the
+    // existing consent gate, the waitlist segment excludes unsubscribed and
+    // suppressed addresses, and the union is deduped by email. The client can
+    // never supply a recipient list here.
+    const resolvedAudience = await resolveCampaignAudience(body.audience)
+    const audience = resolvedAudience.emails
     if (audience.length === 0) {
       res.status(400).json({
-        error: 'No consented recipients: campaigns can only reach accounts with an explicit marketing opt-in.',
+        error: body.audience?.segments.includes('waitlist')
+          ? 'No recipients: no subscribed waitlist address survived the filters, unsubscribes and suppression, and no account recipient was selected.'
+          : 'No consented recipients: campaigns can only reach accounts with an explicit marketing opt-in.',
       })
       return
     }
@@ -574,6 +775,10 @@ router.post('/campaigns/send', async (req: Request, res: Response, next: NextFun
       sendGroupId: result.sendGroupId,
     })
 
+    const excludedTotal =
+      (resolvedAudience.waitlist?.excluded.unsubscribed ?? 0) +
+      (resolvedAudience.waitlist?.excluded.suppressed ?? 0)
+
     res.status(201).json({
       id: result.sendGroupId,
       subject: body.subject,
@@ -590,6 +795,24 @@ router.post('/campaigns/send', async (req: Request, res: Response, next: NextFun
         accepted: result.accepted,
         uncertain: result.uncertain,
         failed: result.failed,
+      },
+      /** Campaign-composer response shape (counts only, never recipients). */
+      campaign: {
+        id: result.sendGroupId,
+        status,
+        subject: body.subject,
+        audience: body.audience ?? { segments: ['accounts'] },
+        totals: {
+          resolved: audience.length,
+          accepted: result.accepted,
+          failed: result.failed,
+          skipped: excludedTotal,
+        },
+        accepted: [],
+        failed: [],
+        skipped: [],
+        excluded: resolvedAudience.waitlist?.excluded ?? null,
+        completedAt: new Date().toISOString(),
       },
     })
   } catch (err) {

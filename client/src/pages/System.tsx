@@ -491,6 +491,7 @@ const SOURCE_LABELS: Record<string, string> = {
   services: 'Service health',
   instrumentation: 'Instrumentation blocks',
   analytics: 'Extended analytics',
+  waitlist: 'Waitlist subscribers',
 }
 
 const SOURCE_STATUS_LABEL: Record<RayernSourceStatus['status'], string> = {

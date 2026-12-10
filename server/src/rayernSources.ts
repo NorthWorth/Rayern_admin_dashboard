@@ -30,6 +30,7 @@ export const SNAPSHOT_SOURCES = [
   'services',
   'instrumentation',
   'analytics',
+  'waitlist',
 ] as const
 
 export type SnapshotSource = (typeof SNAPSHOT_SOURCES)[number]

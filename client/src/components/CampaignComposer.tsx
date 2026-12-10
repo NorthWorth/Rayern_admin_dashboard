@@ -16,16 +16,22 @@ import {
   RAYERN_PLANS,
   SKIP_REASON_LABELS,
   SUBSCRIPTION_STATUSES,
+  WAITLIST_SOURCES,
   type AdminUserFilters,
   type AdminUserRecord,
   type AdminUsersPage,
   type CampaignAudience,
   type CampaignPreviewResponse,
+  type CampaignSegmentAudience,
   type CampaignSendResponse,
   type ConsentFilter,
   type RayernPlan,
   type SubscriptionStatus,
+  type WaitlistAudienceResponse,
+  type WaitlistFilters,
+  type WaitlistSource,
 } from '../lib/types'
+import { formatDateTime } from '../lib/utils'
 
 /**
  * Email category. The category decides WHICH users may be selected and HOW the
@@ -40,7 +46,7 @@ import {
  */
 export type CampaignCategory = 'promotional' | 'service_notice'
 
-type AudienceMode = 'all_eligible' | 'filters' | 'manual'
+type AudienceMode = 'all_eligible' | 'filters' | 'manual' | 'waitlist'
 
 const CATEGORY_LABELS: Record<CampaignCategory, string> = {
   promotional: 'Promotional (marketing consent required)',
@@ -93,6 +99,13 @@ export function CampaignComposer({
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<string[]>([])
 
+  // Waitlist segment filters. They are sent to the dashboard's own send path,
+  // which resolves and re-checks suppression server-side.
+  const [waitlistSource, setWaitlistSource] = useState<WaitlistSource | 'all'>('all')
+  const [waitlistFrom, setWaitlistFrom] = useState('')
+  const [waitlistTo, setWaitlistTo] = useState('')
+  const [waitlistSearch, setWaitlistSearch] = useState('')
+
   const [subject, setSubject] = useState('')
   const [message, setMessage] = useState('')
 
@@ -120,9 +133,30 @@ export function CampaignComposer({
     [page, plan, subscriptionStatus, consentFilter],
   )
 
+  const waitlistSelected = promotional && mode === 'waitlist'
+  const waitlistFilters: WaitlistFilters = useMemo(
+    () => ({
+      sources: waitlistSource === 'all' ? undefined : [waitlistSource],
+      joinedFrom: waitlistFrom || undefined,
+      joinedTo: waitlistTo || undefined,
+      search: waitlistSearch.trim() || undefined,
+    }),
+    [waitlistSource, waitlistFrom, waitlistTo, waitlistSearch],
+  )
+
   const audienceQ = useQuery<import('../services/audience').SyncedAudienceResponse | null>(
     () => (open ? audienceService.list() : Promise.resolve(null)),
     [open],
+  )
+
+  // Live waitlist segment: summary + recipient count after exclusions and
+  // dedupe. Fetched only when the waitlist audience is selected.
+  const waitlistQ = useQuery<WaitlistAudienceResponse | null>(
+    () =>
+      open && waitlistSelected
+        ? campaignsService.waitlistAudience(waitlistFilters)
+        : Promise.resolve(null),
+    [open, waitlistSelected, waitlistSource, waitlistFrom, waitlistTo, waitlistSearch],
   )
   const allSynced = audienceQ.data?.items ?? []
   const syncedUsers: AdminUserRecord[] = allSynced.map((r) => audienceService.toAdminUserRecord(r))
@@ -162,6 +196,9 @@ export function CampaignComposer({
     if (!promotional) {
       return selected.length > 0 ? { type: 'manual_emails', emails: selected } : null
     }
+    // The waitlist segment travels on the dashboard's own send path, never
+    // through the Rayern campaign proxy.
+    if (mode === 'waitlist') return null
     if (mode === 'all_eligible') return { type: 'all_eligible' }
     if (mode === 'filters') {
       const selector: { type: 'filters'; plan?: RayernPlan; subscriptionStatus?: SubscriptionStatus } = {
@@ -174,8 +211,11 @@ export function CampaignComposer({
     return selected.length > 0 ? { type: 'manual_emails', emails: selected } : null
   }, [promotional, mode, plan, subscriptionStatus, selected])
 
-  const canPreview = audience !== null && !previewing
-  const canSend = subject.trim().length > 0 && message.trim().length > 0 && audience !== null && !sending
+  const waitlistCount = waitlistQ.data?.recipients?.afterDedupe ?? 0
+  const audienceReady = waitlistSelected ? waitlistCount > 0 : audience !== null
+  const canPreview = !waitlistSelected && audience !== null && !previewing
+  const canSend =
+    subject.trim().length > 0 && message.trim().length > 0 && audienceReady && !sending
 
   const toggleSelected = (email: string): void => {
     setSelected((prev) => (prev.includes(email) ? prev.filter((e) => e !== email) : [...prev, email]))
@@ -219,11 +259,31 @@ export function CampaignComposer({
   }
 
   const handleSend = async (): Promise<void> => {
-    if (!audience) return
+    if (!audience && !waitlistSelected) return
     setSending(true)
     setSendError(null)
     try {
-      if (promotional) {
+      if (waitlistSelected) {
+        const segmentAudience: CampaignSegmentAudience = {
+          segments: ['waitlist'],
+          waitlist: waitlistFilters,
+        }
+        const response = await campaignsService.sendSegment({
+          subject: subject.trim(),
+          message,
+          bodyType: 'html',
+          type: 'promotion',
+          audience: segmentAudience,
+          idempotencyKey,
+        })
+        setResult(response)
+        showToast(
+          'success',
+          `Campaign accepted for ${response.campaign.totals.accepted} recipient(s); ${response.campaign.totals.skipped} skipped.`,
+        )
+        onSent?.()
+      } else if (promotional) {
+        if (!audience) return
         const response = await campaignsService.send({
           subject: subject.trim(),
           bodyHtml: message,
@@ -296,6 +356,7 @@ export function CampaignComposer({
                     [
                       ['all_eligible', 'All eligible users (server resolves opt-ins)'],
                       ['filters', 'Filtered segment (plan / subscription status)'],
+                      ['waitlist', 'Waitlist subscribers (from the snapshot)'],
                       ['manual', 'Choose individuals'],
                     ] as Array<[AudienceMode, string]>
                   ).map(([value, label]) => (
@@ -324,6 +385,7 @@ export function CampaignComposer({
               </p>
             )}
 
+            {!waitlistSelected ? (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Field label="Plan">
                 <Select
@@ -377,10 +439,25 @@ export function CampaignComposer({
                 </Select>
               </Field>
             </div>
+            ) : null}
 
+            {waitlistSelected ? (
+              <WaitlistSegmentPanel
+                query={waitlistQ}
+                source={waitlistSource}
+                onSource={setWaitlistSource}
+                from={waitlistFrom}
+                onFrom={setWaitlistFrom}
+                to={waitlistTo}
+                onTo={setWaitlistTo}
+                search={waitlistSearch}
+                onSearch={setWaitlistSearch}
+              />
+            ) : (
             <AudienceFreshness lastSyncedAt={lastSyncedAt} className="mb-3" />
+            )}
 
-            {audienceQ.loading ? (
+            {waitlistSelected ? null : audienceQ.loading ? (
               <LoadingBlock rows={4} />
             ) : audienceQ.error ? (
               <ErrorState message={audienceQ.error} onRetry={() => audienceQ.refetch()} />
@@ -467,12 +544,14 @@ export function CampaignComposer({
               </div>
             )}
 
+            {!waitlistSelected ? (
             <div className="rounded-md border border-ink-200 bg-ink-50/60 px-3 py-2 text-xs text-ink-600">
               <span className="font-semibold text-ink-800">Counts:</span>{' '}
               total synchronised {totalSynced} · eligible (opted in + active + verified) {eligibleCount} · not
               eligible {ineligibleCount} · selected {selected.length} · not selected{' '}
               {totalSynced - selected.length}
             </div>
+            ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-500">
               <span>
                 {users.length} matching user(s) · {allSynced.length} total synchronised
@@ -500,7 +579,7 @@ export function CampaignComposer({
             title="Audience preview"
             subtitle={promotional ? 'Resolved and consent-checked by the server before anything is sent' : 'Recipients you selected'}
             actions={
-              promotional ? (
+              promotional && !waitlistSelected ? (
                 <Button variant="secondary" size="sm" onClick={() => void handlePreview()} disabled={!canPreview}>
                   {previewing ? 'Previewing…' : 'Preview audience'}
                 </Button>
@@ -508,7 +587,9 @@ export function CampaignComposer({
             }
           />
           <CardBody className="space-y-3">
-            {!promotional ? (
+            {waitlistSelected ? (
+              <WaitlistPreview query={waitlistQ} />
+            ) : !promotional ? (
               selected.length === 0 ? (
                 <p className="text-sm text-ink-500">No recipients selected yet.</p>
               ) : (
@@ -648,5 +729,154 @@ export function CampaignComposer({
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** The subset of a useQuery result these waitlist views need. */
+interface WaitlistQueryView {
+  data: WaitlistAudienceResponse | null
+  loading: boolean
+  error: string | null
+  refetch: () => void
+}
+
+function waitlistSnapshotDate(data: WaitlistAudienceResponse | null): string | null {
+  const value = data?.snapshot?.generatedAt ?? data?.snapshot?.receivedAt ?? null
+  return value ? formatDateTime(value) : null
+}
+
+/**
+ * Waitlist segment summary and filters. A segment that has never arrived is
+ * reported as "not measured" — its counts are never shown as zero.
+ */
+function WaitlistSegmentPanel({
+  query,
+  source,
+  onSource,
+  from,
+  onFrom,
+  to,
+  onTo,
+  search,
+  onSearch,
+}: {
+  query: WaitlistQueryView
+  source: WaitlistSource | 'all'
+  onSource: (value: WaitlistSource | 'all') => void
+  from: string
+  onFrom: (value: string) => void
+  to: string
+  onTo: (value: string) => void
+  search: string
+  onSearch: (value: string) => void
+}) {
+  const data = query.data
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Source">
+          <Select
+            value={source}
+            onChange={(e) => onSource(e.target.value as WaitlistSource | 'all')}
+            aria-label="Filter by waitlist source"
+          >
+            <option value="all">All sources</option>
+            {WAITLIST_SOURCES.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Joined from">
+          <Input type="date" value={from} onChange={(e) => onFrom(e.target.value)} aria-label="Filter by joined date from" />
+        </Field>
+        <Field label="Joined to">
+          <Input type="date" value={to} onChange={(e) => onTo(e.target.value)} aria-label="Filter by joined date to" />
+        </Field>
+        <Field label="Search email or name">
+          <Input
+            value={search}
+            onChange={(e) => onSearch(e.target.value)}
+            placeholder="ada@example.com or Ada"
+            aria-label="Search waitlist by email or name"
+          />
+        </Field>
+      </div>
+
+      {query.loading ? (
+        <LoadingBlock rows={2} />
+      ) : query.error ? (
+        <ErrorState message={query.error} onRetry={query.refetch} />
+      ) : !data || !data.measured ? (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          {data?.message ??
+            'The latest snapshot did not include the waitlist segment, so waitlist counts are not measured.'}
+          {' '}They are not shown as zero.
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-md border border-ink-200 bg-ink-50/60 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-ink-500">Waitlist total</p>
+              <p className="text-lg font-semibold text-ink-900">{data.summary?.total ?? 0}</p>
+            </div>
+            <div className="rounded-md border border-ink-200 bg-ink-50/60 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-ink-500">Subscribed</p>
+              <p className="text-lg font-semibold text-ink-900">{data.summary?.subscribed ?? 0}</p>
+            </div>
+            <div className="rounded-md border border-ink-200 bg-ink-50/60 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-ink-500">Unsubscribed</p>
+              <p className="text-lg font-semibold text-ink-900">{data.summary?.unsubscribed ?? 0}</p>
+            </div>
+            <div className="rounded-md border border-ink-200 bg-ink-50/60 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-ink-500">Snapshot</p>
+              <p className="text-sm font-semibold text-ink-900">{waitlistSnapshotDate(data) ?? 'Not reported'}</p>
+            </div>
+          </div>
+
+          <div className="rounded-md border border-ink-200 bg-ink-50/60 px-3 py-2 text-xs text-ink-600">
+            <span className="font-semibold text-ink-800">Will receive this email:</span>{' '}
+            {data.recipients?.afterDedupe ?? 0}
+            {data.recipients
+              ? ` · excluded: ${data.recipients.excluded.unsubscribed} unsubscribed, ${data.recipients.excluded.suppressed} suppressed`
+              : ''}
+            {` · ${data.items.length} matching row(s)`}
+            {(data.dropped ?? 0) > 0 ? ` · ${data.dropped} row(s) dropped at intake` : ''}
+          </div>
+
+          {data.snapshot?.snapshotId ? (
+            <p className="text-[11px] text-ink-400">Counts come from snapshot {data.snapshot.snapshotId}.</p>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** Preview card content for the waitlist segment (counts only, never a list). */
+function WaitlistPreview({ query }: { query: WaitlistQueryView }) {
+  const data = query.data
+  if (query.loading) return <LoadingBlock rows={2} />
+  if (query.error) return <ErrorState message={query.error} onRetry={query.refetch} />
+  if (!data || !data.measured) {
+    return (
+      <p className="text-sm text-ink-500">
+        {data?.message ??
+          'The waitlist segment has not arrived in a snapshot yet, so no recipient count can be shown.'}
+      </p>
+    )
+  }
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-ink-700">
+        <span className="text-lg font-semibold text-ink-900">{data.recipients?.afterDedupe ?? 0}</span>{' '}
+        recipient(s) will receive this email, after dedupe, unsubscribes and suppression.
+      </p>
+      <p className="text-xs text-ink-500">
+        Snapshot {waitlistSnapshotDate(data) ?? 'date not reported'} ·{' '}
+        {data.summary?.subscribed ?? 0} subscribed of {data.summary?.total ?? 0}. Recipient addresses are resolved by the
+        server and are never listed here.
+      </p>
+    </div>
   )
 }

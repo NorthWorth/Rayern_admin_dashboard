@@ -526,6 +526,70 @@ export interface CampaignComposePayload {
   idempotencyKey?: string
 }
 
+/* ------------------------------ Waitlist segment --------------------------- */
+
+/** Sources Rayern reports for a waitlist signup. */
+export type WaitlistSource =
+  | 'x'
+  | 'whatsapp'
+  | 'facebook'
+  | 'instagram'
+  | 'linkedin'
+  | 'search'
+  | 'referral'
+  | 'direct'
+  | 'other'
+
+export const WAITLIST_SOURCES: WaitlistSource[] = [
+  'x', 'whatsapp', 'facebook', 'instagram', 'linkedin', 'search', 'referral', 'direct', 'other',
+]
+
+/** Filters accepted by the waitlist audience endpoint and the send path. */
+export interface WaitlistFilters {
+  sources?: WaitlistSource[]
+  /** ISO date (YYYY-MM-DD) or datetime; inclusive. */
+  joinedFrom?: string
+  joinedTo?: string
+  /** Free text over email or name. */
+  search?: string
+}
+
+export interface WaitlistSubscriberRow {
+  email: string
+  name: string | null
+  source: WaitlistSource
+  joinedAt: string | null
+  subscribed: boolean
+  unsubscribedAt: string | null
+}
+
+/**
+ * `GET /marketing/waitlist`. `measured: false` means the segment has never
+ * arrived in a snapshot: the counts are null, never zero.
+ */
+export interface WaitlistAudienceResponse {
+  measured: boolean
+  summary: { total: number; subscribed: number; unsubscribed: number } | null
+  dropped: number | null
+  declared: { total: number; subscribed: number; unsubscribed: number } | null
+  snapshot: { snapshotId: string | null; generatedAt: string | null; receivedAt: string | null } | null
+  message: string | null
+  items: WaitlistSubscriberRow[]
+  recipients: {
+    eligible: number
+    afterDedupe: number
+    overlapWithAccounts: number
+    excluded: { unsubscribed: number; suppressed: number }
+    includeAccounts: boolean
+  } | null
+}
+
+/** Audience selector for a dashboard-sent campaign (local send path). */
+export interface CampaignSegmentAudience {
+  segments: Array<'accounts' | 'waitlist'>
+  waitlist?: WaitlistFilters
+}
+
 /** Response of `POST /api/v1/admin/campaigns/send` (§5.3). */
 export interface CampaignSendResponse {
   duplicate?: boolean
@@ -538,6 +602,8 @@ export interface CampaignSendResponse {
     accepted: Array<{ email: string; providerMessageId?: string }>
     failed: Array<{ email: string; error: string }>
     skipped: Array<{ email: string; reason: SkipReason }>
+    /** Counts-only summary of waitlist exclusions (dashboard send path). */
+    excluded?: { unsubscribed: number; suppressed: number } | null
     startedAt?: string
     completedAt?: string
     createdAt?: string
