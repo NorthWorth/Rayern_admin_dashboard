@@ -52,6 +52,7 @@ import {
   type OutgoingEmail,
   type SendOutcome,
 } from './emailer'
+import { appendUnsubscribeFooter, unsubscribeHeaders } from './unsubscribe'
 
 export interface DeliveryResult {
   sendGroupId: string
@@ -70,6 +71,38 @@ export interface DeliveryResult {
 
 export function senderIdentity(): string {
   return `${config.emailFrom.name} <${config.emailFrom.address}>`
+}
+
+/**
+ * Adds the unsubscribe footer (one signed link per recipient) and, for a
+ * single-recipient message, the RFC 8058 one-click headers.
+ *
+ * Every campaign message has exactly one recipient, so it always carries one
+ * link plus `List-Unsubscribe` / `List-Unsubscribe-Post`. An admin-composed
+ * visible message with several To/CC recipients cannot carry one header that
+ * is correct for all of them, so it carries one footer link per recipient and
+ * no List-Unsubscribe header.
+ */
+export function personalizeEmail(
+  email: OutgoingEmail,
+  baseUrl: string,
+  recipients: string[],
+): OutgoingEmail {
+  if (!baseUrl || recipients.length === 0) return email
+  const headers =
+    recipients.length === 1
+      ? { ...unsubscribeHeaders(baseUrl, recipients[0]), ...(email.headers ?? {}) }
+      : email.headers
+  return {
+    ...email,
+    ...(email.html !== undefined
+      ? { html: appendUnsubscribeFooter(email.html, 'html', baseUrl, recipients) }
+      : {}),
+    ...(email.text !== undefined
+      ? { text: appendUnsubscribeFooter(email.text, 'text', baseUrl, recipients) }
+      : {}),
+    ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+  }
 }
 
 /**
@@ -208,6 +241,8 @@ export async function deliverEmail(input: {
   bodyType: 'text' | 'html'
   type: string
   sendGroupId: string
+  /** Absolute dashboard origin for unsubscribe links ('' = omit them). */
+  unsubscribeBaseUrl?: string
 }): Promise<DeliveryResult> {
   const { email } = input
   const mode: 'expanded' | 'normal' = requiresExpansion(email) ? 'expanded' : 'normal'
@@ -241,13 +276,16 @@ interface CommonInput {
   bodyType: 'text' | 'html'
   type: string
   sendGroupId: string
+  unsubscribeBaseUrl?: string
 }
 
 /** Normal transport: one provider message preserving the composed structure. */
 async function deliverNormal(input: CommonInput, email: OutgoingEmail): Promise<DeliveryResult> {
   const key = `${input.sendGroupId}:m:0`
+  // One footer link per visible recipient (a multi-To message is one message).
+  const outgoing = personalizeEmail(email, input.unsubscribeBaseUrl ?? '', [...email.to, ...email.cc])
   try {
-    const res = await submitSingle(email, key)
+    const res = await submitSingle(outgoing, key)
     await insertMessage({
       sendGroupId: input.sendGroupId,
       idempotencyKey: key,
@@ -363,7 +401,14 @@ async function deliverExpanded(input: CommonInput, email: OutgoingEmail): Promis
     let providerMessageIds: string[] = []
     try {
       const res = await submitBatchChunk(
-        chunk.map((u) => buildExpandedMessage(email, u.recipient, u.to, u.cc)),
+        chunk.map((u) =>
+          buildExpandedMessage(
+            personalizeEmail(email, input.unsubscribeBaseUrl ?? '', [...u.to, ...u.cc]),
+            u.recipient,
+            u.to,
+            u.cc,
+          ),
+        ),
         key,
       )
       outcome = res.outcome
@@ -481,25 +526,41 @@ export async function reconcileUncertainMessages(): Promise<{
         // Single (normal) message — resubmit alone with its original key.
         const first = messages[0]
         const res = await submitSingle(
-          {
-            to: first.to_addrs,
-            cc: first.cc_addrs,
-            bcc: [],
-            subject: first.subject,
-            ...(first.body_type === 'html' ? { html: first.body } : { text: first.body }),
-          },
+          personalizeEmail(
+            {
+              to: first.to_addrs,
+              cc: first.cc_addrs,
+              bcc: [],
+              subject: first.subject,
+              ...(first.body_type === 'html' ? { html: first.body } : { text: first.body }),
+            },
+            config.unsubscribe.publicBaseUrl,
+            [...first.to_addrs, ...first.cc_addrs],
+          ),
           first.idempotency_key,
         )
         await settleAll(messages, res.outcome, res.providerMessageId ? [res.providerMessageId] : [])
       } else {
         // Batch chunk — resubmit as a unit (same order, same chunk key).
         const res = await submitBatchChunk(
-          messages.map((m) => ({
-            from: senderIdentity(),
-            to: m.to_addrs,
-            subject: m.subject,
-            ...(m.body_type === 'html' ? { html: m.body } : { text: m.body }),
-          })),
+          messages.map((m) =>
+            buildExpandedMessage(
+              personalizeEmail(
+                {
+                  to: m.to_addrs,
+                  cc: m.cc_addrs,
+                  bcc: [],
+                  subject: m.subject,
+                  ...(m.body_type === 'html' ? { html: m.body } : { text: m.body }),
+                },
+                config.unsubscribe.publicBaseUrl,
+                [...m.to_addrs, ...m.cc_addrs],
+              ),
+              m.to_addrs[0] ?? '',
+              m.to_addrs,
+              m.cc_addrs,
+            ),
+          ),
           groupKey,
         )
         await settleAll(messages, res.outcome, res.providerMessageIds)

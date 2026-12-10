@@ -157,6 +157,18 @@ export const config = {
     address: process.env.FROM_EMAIL ?? 'no-reply@rayern.com.ng',
   },
   emailDryRun: process.env.EMAIL_DRY_RUN === '1',
+  /** Signed unsubscribe links embedded in outgoing email. */
+  unsubscribe: {
+    /** HMAC secret for unsubscribe tokens. Falls back to ADMIN_JWT_SECRET. */
+    secret: trimmed('UNSUBSCRIBE_TOKEN_SECRET'),
+    /**
+     * Public dashboard origin used in email links (e.g.
+     * https://admin.rayern.com.ng). When unset the request origin is used.
+     */
+    publicBaseUrl: trimmed('DASHBOARD_PUBLIC_URL'),
+    /** Link lifetime. Long by default so a link in an old email still works. */
+    tokenTtlDays: envFiniteNumber('UNSUBSCRIBE_TOKEN_TTL_DAYS', 365, 1, 3650),
+  },
   registrationTrendDays: Math.max(7, Math.min(365, Number(process.env.REGISTRATION_TREND_DAYS ?? '30'))),
 
   /* ------------- Restored blocks (db / auth / email / telemetry) ----------- */

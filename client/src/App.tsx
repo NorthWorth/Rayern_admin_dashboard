@@ -18,6 +18,7 @@ import { FeedbackPage } from './pages/Feedback'
 import { ReportsPage } from './pages/Reports'
 import { SettingsPage } from './pages/Settings'
 import { LoginPage } from './pages/Login'
+import { UnsubscribePage } from './pages/Unsubscribe'
 import { Button } from './components/ui/Button'
 import { ToastProvider } from './components/ui/Toast'
 import { RefreshControl } from './components/RefreshControl'
@@ -487,7 +488,12 @@ export default function App() {
   return (
     <ToastProvider>
       <RefreshProvider>
-        <AuthedApp />
+        {/* Public route: reached from an email link, outside the dashboard
+            shell and its login. */}
+        <Routes>
+          <Route path="/unsubscribe/:token" element={<UnsubscribePage />} />
+          <Route path="*" element={<AuthedApp />} />
+        </Routes>
       </RefreshProvider>
     </ToastProvider>
   )

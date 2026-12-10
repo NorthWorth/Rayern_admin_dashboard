@@ -570,6 +570,29 @@ export async function initDb(): Promise<void> {
     )`)
   await query(`CREATE INDEX IF NOT EXISTS idx_rayern_waitlist_joined ON rayern_waitlist_subscribers (joined_at)`)
   await query(`CREATE INDEX IF NOT EXISTS idx_rayern_waitlist_subscribed ON rayern_waitlist_subscribers (subscribed)`)
+  // Hard suppression list: an address here is never mailed by any send path.
+  await query(`CREATE TABLE IF NOT EXISTS email_suppressions (
+      email       TEXT PRIMARY KEY,
+      reason      TEXT NOT NULL,
+      source      TEXT NOT NULL,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_email_suppressions_created ON email_suppressions (created_at)`)
+  // One row per consumed unsubscribe token. The hash is unique, so a token
+  // works once; the row doubles as the unsubscribe audit (a spike in the last
+  // 24 hours is a mass unsubscribe).
+  await query(`CREATE TABLE IF NOT EXISTS email_unsubscribes (
+      id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      email       TEXT NOT NULL,
+      token_hash  TEXT NOT NULL UNIQUE,
+      reason      TEXT NOT NULL DEFAULT 'unsubscribe',
+      source      TEXT NOT NULL DEFAULT 'email-link',
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_email_unsubscribes_created ON email_unsubscribes (created_at DESC)`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_email_unsubscribes_email ON email_unsubscribes (email)`)
+
   await query(`CREATE TABLE IF NOT EXISTS rayern_waitlist_state (
       id            INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
       snapshot_id   TEXT,

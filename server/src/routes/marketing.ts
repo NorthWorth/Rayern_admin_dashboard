@@ -28,11 +28,13 @@ import { recordAudit, adminActor } from '../audit'
 import { sanitizeEmailHtml, wrapHtmlFragment, senderIdentity } from '../emailer'
 import { deliverEmail, expansionMessageCount, findCompletedGroup } from '../emailDelivery'
 import { checkQuota } from '../emailUsage'
+import { readUnsubscribeAudit, unsubscribeBaseUrl } from '../unsubscribe'
 import {
   WAITLIST_SOURCES,
   listWaitlistSubscribers,
   readWaitlistStatus,
   resolveWaitlistAudience,
+  suppressedEmails,
   type WaitlistFilters,
   type WaitlistSource,
 } from '../waitlistAudience'
@@ -502,6 +504,20 @@ router.get('/waitlist', async (req, res, next) => {
   }
 })
 
+/**
+ * GET /marketing/unsubscribes — small audit of confirmed unsubscribe events.
+ * Counts and the newest events only. A spike in the last 24 hours is how an
+ * accidental mass unsubscribe becomes noticeable.
+ */
+router.get('/unsubscribes', async (req, res, next) => {
+  try {
+    const raw = Number(req.query.limit)
+    res.json(await readUnsubscribeAudit(Number.isFinite(raw) && raw > 0 ? raw : 50))
+  } catch (err) {
+    next(err)
+  }
+})
+
 /* ------------------------------- Campaigns -------------------------------- */
 
 /**
@@ -528,6 +544,8 @@ interface ResolvedCampaignAudience {
   emails: string[]
   accounts: number
   waitlist: { eligible: number; excluded: { unsubscribed: number; suppressed: number } } | null
+  /** Account addresses removed by the hard suppression list or consent rules. */
+  suppressed: number
 }
 
 /**
@@ -541,30 +559,37 @@ async function resolveCampaignAudience(audience?: LocalAudience): Promise<Resolv
   const emails: string[] = []
   let accounts = 0
   let waitlist: ResolvedCampaignAudience['waitlist'] = null
+  let suppressed = 0
+  // Read fresh at resolve time: a local unsubscribe wins over any snapshot.
+  const blocked = await suppressedEmails()
+
+  const add = (email: string): void => {
+    const key = email.toLowerCase()
+    if (blocked.has(key)) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        suppressed++
+      }
+      return
+    }
+    if (seen.has(key)) return
+    seen.add(key)
+    emails.push(email)
+  }
 
   if (segments.includes('accounts')) {
     const list = await mailableEmails()
     accounts = list.length
-    for (const email of list) {
-      const key = email.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      emails.push(email)
-    }
+    for (const email of list) add(email)
   }
 
   if (segments.includes('waitlist')) {
     const resolved = await resolveWaitlistAudience(audience?.waitlist ?? {})
     waitlist = { eligible: resolved.eligible.length, excluded: resolved.excluded }
-    for (const email of resolved.eligible) {
-      const key = email.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      emails.push(email)
-    }
+    for (const email of resolved.eligible) add(email)
   }
 
-  return { emails, accounts, waitlist }
+  return { emails, accounts, waitlist, suppressed }
 }
 
 const CampaignBody = z.object({
@@ -741,6 +766,7 @@ router.post('/campaigns/send', async (req: Request, res: Response, next: NextFun
       bodyType: body.bodyType,
       type: body.type,
       sendGroupId,
+      unsubscribeBaseUrl: unsubscribeBaseUrl(req),
     })
 
     const status = result.allAccepted ? ('sent' as const) : ('queued' as const)
@@ -777,7 +803,8 @@ router.post('/campaigns/send', async (req: Request, res: Response, next: NextFun
 
     const excludedTotal =
       (resolvedAudience.waitlist?.excluded.unsubscribed ?? 0) +
-      (resolvedAudience.waitlist?.excluded.suppressed ?? 0)
+      (resolvedAudience.waitlist?.excluded.suppressed ?? 0) +
+      resolvedAudience.suppressed
 
     res.status(201).json({
       id: result.sendGroupId,

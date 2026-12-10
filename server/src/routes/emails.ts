@@ -52,6 +52,8 @@ import {
   reconcileUncertainMessages,
 } from '../emailDelivery'
 import { checkQuota, getUsage, setLastReconciledAt } from '../emailUsage'
+import { screenRecipients, unsubscribedEmails } from '../suppression'
+import { unsubscribeBaseUrl } from '../unsubscribe'
 import { toEmailMessage, type EmailRow, type EmailType } from '../format'
 import type { Request, Response, NextFunction } from 'express'
 
@@ -306,11 +308,16 @@ router.get('/audience', async (req, res, next) => {
       if (!(row.synced_at instanceof Date)) return latest
       return latest === null || row.synced_at > latest ? row.synced_at : latest
     }, null)
+    // The hard suppression list applies even to "select all": an address that
+    // unsubscribed is never offered as a recipient, whatever the scope.
+    const suppressed = await unsubscribedEmails()
+    const mailable = rows.filter((r) => !suppressed.has(r.email.toLowerCase()))
     res.json({
-      count: rows.length,
-      recipients: rows.map((r) => r.email),
+      count: mailable.length,
+      recipients: mailable.map((r) => r.email),
       lastSyncedAt: lastSyncedAt ? lastSyncedAt.toISOString() : null,
       scope,
+      excluded: { suppressed: rows.length - mailable.length },
     })
   } catch (err) {
     next(err)
@@ -390,11 +397,21 @@ router.post('/send', async (req: Request, res: Response, next: NextFunction) => 
     // The From identity is enforced server-side; the frontend value is ignored.
     const from = senderIdentity()
 
-    const { to, cc, bcc } = dedupeAcrossFields(body.to, body.cc, body.bcc)
+    const deduped = dedupeAcrossFields(body.to, body.cc, body.bcc)
+    // Hard suppression check BEFORE quota and before any provider call. A
+    // skipped address is removed from the recipient lists and from every
+    // count, so the response can never claim it was sent.
+    const screened = await screenRecipients(deduped.to, deduped.cc, deduped.bcc)
+    const { to, cc, bcc } = screened
     // Backend enforcement of the send rule, independent of the frontend:
     // send when To, CC or BCC is non-empty; reject only when ALL are empty.
     if (to.length === 0 && cc.length === 0 && bcc.length === 0) {
-      res.status(400).json({ error: 'at least one recipient is required (To, CC, or BCC)' })
+      res.status(400).json({
+        error:
+          screened.skipped.length > 0
+            ? 'No recipients: every address has unsubscribed from email.'
+            : 'at least one recipient is required (To, CC, or BCC)',
+      })
       return
     }
 
@@ -458,6 +475,7 @@ router.post('/send', async (req: Request, res: Response, next: NextFunction) => 
       bodyType: body.bodyType,
       type: body.type ?? ('update' satisfies EmailType),
       sendGroupId,
+      unsubscribeBaseUrl: unsubscribeBaseUrl(req),
     })
 
     // Audit metadata stays compact and aggregate-only: recipient COUNTS and
@@ -489,6 +507,8 @@ router.post('/send', async (req: Request, res: Response, next: NextFunction) => 
       type: body.type ?? 'update',
       status: result.allAccepted ? ('sent' as const) : ('queued' as const),
       sentAt: new Date().toISOString(),
+      /** Addresses removed because they are on the suppression list. */
+      skipped: screened.skipped.length,
       delivery: {
         mode: result.messageCount > 1 || bcc.length > 0 ? 'expanded' : 'normal',
         providerMessages: result.messageCount,

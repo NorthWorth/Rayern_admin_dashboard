@@ -35,6 +35,7 @@ import { recordAudit } from './audit'
 import { ensureStableJwtSecret } from './jwtSecret'
 
 import authRoutes from './routes/auth'
+import unsubscribeRoutes from './routes/unsubscribe'
 import usersRoutes from './routes/users'
 import workspacesRoutes from './routes/workspaces'
 import platformMetricsRoutes from './routes/platformMetrics'
@@ -113,6 +114,9 @@ app.get('/healthz', async (_req, res) => {
 app.use(authenticate)
 
 app.use('/auth', authRoutes)
+// Public unsubscribe page API. No dashboard login: the signed token in the
+// URL is the credential (see server/src/unsubscribe.ts).
+app.use('/unsubscribe', unsubscribeRoutes)
 
 // Metrics contract endpoints. The router carries its own guards per route:
 //   GET /api/v1/admin/metrics         → requireAuth + requireAdmin (session)

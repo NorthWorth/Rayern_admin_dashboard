@@ -355,14 +355,19 @@ export async function listWaitlistSubscribers(filters: WaitlistFilters = {}): Pr
 }
 
 /**
- * The dashboard's existing suppression rules: an explicitly opted-out local
- * account, or a synchronized audience record that is not opted in. Read fresh
- * at send time, so an unsubscribe that happened after the snapshot still
- * stops the send.
+ * The dashboard's suppression rules: the hard suppression list (local
+ * unsubscribes), an explicitly opted-out local account, or a synchronized
+ * audience record that is not opted in. Read fresh at send time, so an
+ * unsubscribe that happened after the snapshot still stops the send — and a
+ * later snapshot row that says `subscribed: true` can never re-subscribe
+ * someone who unsubscribed locally.
  */
 export async function suppressedEmails(): Promise<Set<string>> {
   const rows = await query<{ email: string }>(
-    `SELECT lower(a.email) AS email
+    `SELECT lower(email) AS email
+       FROM email_suppressions
+     UNION
+     SELECT lower(a.email) AS email
        FROM accounts a
        JOIN marketing_consent mc ON mc.account_id = a.id
       WHERE mc.status = 'opted_out'

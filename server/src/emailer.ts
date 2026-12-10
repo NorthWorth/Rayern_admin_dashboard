@@ -59,6 +59,8 @@ export interface OutgoingEmail {
   html?: string
   /** Plain-text-mode body — goes ONLY to Resend's `text` field. */
   text?: string
+  /** Provider headers (e.g. RFC 8058 List-Unsubscribe). */
+  headers?: Record<string, string>
 }
 
 /** One individual provider message (exactly one `to` recipient when expanded). */
@@ -69,6 +71,7 @@ export interface OutgoingMessage {
   subject: string
   html?: string
   text?: string
+  headers?: Record<string, string>
 }
 
 /**
@@ -151,6 +154,7 @@ export function buildResendPayload(email: OutgoingMessage, from: string): Create
     subject: email.subject,
     ...(email.cc.length > 0 ? { cc: email.cc } : {}),
     ...(email.bcc.length > 0 ? { bcc: email.bcc } : {}),
+    ...(email.headers && Object.keys(email.headers).length > 0 ? { headers: email.headers } : {}),
   }
   return email.html !== undefined
     ? { ...base, html: email.html }
@@ -175,6 +179,7 @@ export function buildExpandedMessage(
     to,
     subject: email.subject,
     ...(cc.length > 0 ? { cc } : {}),
+    ...(email.headers && Object.keys(email.headers).length > 0 ? { headers: email.headers } : {}),
     ...(email.html !== undefined ? { html: email.html } : { text: email.text ?? '' }),
   }
 }
