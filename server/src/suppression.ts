@@ -14,6 +14,63 @@ export async function unsubscribedEmails(): Promise<Set<string>> {
   return new Set(rows.map((r) => r.email))
 }
 
+/**
+ * Hard cap for one suppression-lookup request. The Rayern API screens a send
+ * batch, not the whole table, so the lookup is bounded by an explicit limit
+ * and a single indexed `= ANY(...)` query — never an unbounded scan.
+ */
+export const SUPPRESSION_LOOKUP_MAX = 100
+
+export interface SuppressedAddress {
+  email: string
+  /** When the block started (`created_at`), ISO-8601. */
+  suppressedAt: string
+  /** Why the address is blocked, e.g. `unsubscribe`. */
+  reason: string
+}
+
+export interface SuppressionLookup {
+  suppressed: SuppressedAddress[]
+  notSuppressed: string[]
+}
+
+/**
+ * Answers "is this address suppressed?" for one bounded batch of addresses.
+ * An address with no row is reported as not suppressed. Only the addresses the
+ * caller sent are returned — never the rest of the list.
+ */
+export async function lookupSuppressions(emails: string[]): Promise<SuppressionLookup> {
+  const requested = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))]
+  if (requested.length === 0) return { suppressed: [], notSuppressed: [] }
+  if (requested.length > SUPPRESSION_LOOKUP_MAX) {
+    throw new Error(`Suppression lookup is capped at ${SUPPRESSION_LOOKUP_MAX} addresses`)
+  }
+
+  const rows = await query<{ email: string; reason: string; created_at: Date }>(
+    `SELECT lower(email) AS email, reason, created_at
+       FROM email_suppressions
+      WHERE lower(email) = ANY($1::text[])`,
+    [requested],
+  )
+  const found = new Map(rows.map((r) => [r.email, r]))
+
+  const suppressed: SuppressedAddress[] = []
+  const notSuppressed: string[] = []
+  for (const email of requested) {
+    const row = found.get(email)
+    if (row) {
+      suppressed.push({
+        email,
+        suppressedAt: row.created_at.toISOString(),
+        reason: row.reason,
+      })
+    } else {
+      notSuppressed.push(email)
+    }
+  }
+  return { suppressed, notSuppressed }
+}
+
 export interface RecipientScreening {
   to: string[]
   cc: string[]

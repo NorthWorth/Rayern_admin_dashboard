@@ -110,11 +110,63 @@ noticeable.
   carries one footer link per recipient, but no `List-Unsubscribe` header,
   because one header cannot be correct for several addresses.
 
+| `POST /api/v1/admin/campaigns/send` (Rayern-side send) | Rayern cannot read this table, so it calls `POST /internal/dashboard/suppressions` with its batch before each send and skips every suppressed address. See §4.1. |
+
 ### Not covered: the Rayern campaign proxy
 
 `POST /api/v1/admin/campaigns/send` is forwarded verbatim to Rayern. Rayern
 builds and sends that email, so the dashboard cannot add a footer or headers to
 it. Rayern must add the unsubscribe link and headers itself (see §5).
+
+### 4.1 Suppression lookup for the Rayern API
+
+The Rayern API sends campaign email through Resend, so it must ask this
+dashboard before each send. One route answers it.
+
+- **Route:** `POST /internal/dashboard/suppressions`
+- **Auth:** `Authorization: Bearer <RAYERN_MONITORING_TOKEN>`. This is the same
+  service account used by the other Rayern-to-dashboard calls. The route fails
+  closed (401) while the token is unset. It is not public and it does not use
+  the dashboard admin session.
+- **Rate limit:** 60 requests per minute per IP.
+- **Request:**
+
+  ```json
+  {
+    "purpose": "campaign",
+    "emails": ["person@example.com", "other@example.com"]
+  }
+  ```
+
+  `purpose` is a short tag (`A-Z`, `a-z`, `0-9`, `_`, `-`, up to 40 characters).
+  `emails` holds 1 to 100 addresses. Each address is 3 to 254 characters;
+  duplicates and letter case are normalised.
+
+- **Response (200):**
+
+  ```json
+  {
+    "success": true,
+    "purpose": "campaign",
+    "checked": 2,
+    "suppressed": [
+      { "email": "person@example.com", "suppressedAt": "2026-01-02T03:04:05.000Z", "reason": "unsubscribe" }
+    ],
+    "notSuppressed": ["other@example.com"]
+  }
+  ```
+
+  `suppressedAt` is the time the block started. An address with no suppression
+  record is returned in `notSuppressed`. The response never contains an address
+  the caller did not send.
+
+- **Errors:** `401` for a missing, wrong or unconfigured service token; `400`
+  for a malformed body or a batch above 100 addresses; `429` when the rate
+  limit is hit.
+
+The Rayern API calls this route before every send and removes every address in
+`suppressed` from its recipient list. A 401 or a failed lookup must stop the
+send, not be treated as "nothing is suppressed".
 
 ## 5. What Rayern must do upstream
 
