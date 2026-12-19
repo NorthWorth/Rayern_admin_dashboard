@@ -1231,3 +1231,84 @@ export interface SyncDiagnosticsResponse {
     note: string
   }
 }
+
+/* ------------------------------- Rollback --------------------------------- */
+
+export type RollbackService = 'backend' | 'frontend'
+export type RollbackStatus = 'requested' | 'succeeded' | 'failed'
+
+export interface RollbackDeployment {
+  id: string
+  label: string
+  commitMessage: string | null
+  commitRef: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+  url: string | null
+  rollbackable: boolean
+  isCurrent: boolean
+}
+
+export interface RollbackServiceState {
+  service: RollbackService
+  provider: 'render' | 'vercel'
+  displayName: string
+  configured: boolean
+  missing: string[]
+  current: RollbackDeployment | null
+  deployments: RollbackDeployment[]
+  error: string | null
+  fetchedAt: string
+}
+
+export interface RollbackHealthProbe {
+  endpoint: string
+  ok: boolean | null
+  httpStatus: number | null
+  latencyMs: number | null
+  checkedAt: string
+  error: string | null
+  payload: unknown
+}
+
+export interface RollbackHealth {
+  configured: boolean
+  baseUrl: string | null
+  live: RollbackHealthProbe
+  ready: RollbackHealthProbe
+  status: RollbackHealthProbe
+  checkedAt: string
+}
+
+export interface RollbackHistoryEntry {
+  id: string
+  service: RollbackService
+  provider: string
+  actor: string
+  fromDeploymentId: string
+  fromLabel: string
+  toDeploymentId: string
+  toLabel: string
+  status: RollbackStatus
+  error: string | null
+  createdAt: string
+  completedAt: string | null
+}
+
+export interface RollbackOverview {
+  backend: RollbackServiceState
+  frontend: RollbackServiceState
+  health: RollbackHealth
+  history: RollbackHistoryEntry[]
+  fetchedAt: string
+}
+
+export interface RollbackResult {
+  ok: boolean
+  error: string | null
+  service: RollbackService
+  provider: string
+  rollback: RollbackHistoryEntry
+  health: RollbackHealth
+}

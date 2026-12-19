@@ -48,6 +48,7 @@ import marketingRoutes from './routes/marketing'
 import rayernAdminRoutes from './routes/rayernAdmin'
 import rayernInternalRoutes from './routes/rayernInternal'
 import rayernPushRoutes from './routes/rayernPush'
+import rollbackRoutes from './routes/rollback'
 import { metricsRouter, METRICS_EXEMPT_PATHS } from './routes/metrics'
 import { startSyncWorker } from './rayernSync'
 import { initTelemetry, telemetryMiddleware } from './telemetry'
@@ -145,6 +146,9 @@ app.use('/marketing', requireAdmin, marketingRoutes)
 // blocks, plus server-to-server access to Rayern's monitoring-token endpoints).
 // Admin-only; the monitoring token never reaches the browser.
 app.use('/rayern', requireAdmin, rayernInternalRoutes)
+// Rayern deployment rollback (Render backend, Vercel frontend). Admin-only;
+// provider credentials stay on this server and never reach the browser.
+app.use('/rollback', requireAdmin, rollbackRoutes)
 
 /* ------------------------------ Static SPA -------------------------------- */
 

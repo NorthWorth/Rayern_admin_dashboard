@@ -17,6 +17,7 @@ import { ActivityPage } from './pages/Activity'
 import { FeedbackPage } from './pages/Feedback'
 import { ReportsPage } from './pages/Reports'
 import { SettingsPage } from './pages/Settings'
+import { RollbackPage } from './pages/Rollback'
 import { LoginPage } from './pages/Login'
 import { UnsubscribePage } from './pages/Unsubscribe'
 import { Button } from './components/ui/Button'
@@ -68,6 +69,7 @@ const NAV: Array<{ section: string; items: NavItem[] }> = [
       { to: '/activity', label: 'Activity', icon: 'activity' },
       { to: '/feedback', label: 'Feedback', icon: 'chat' },
       { to: '/system', label: 'System', icon: 'pulse' },
+      { to: '/rollback', label: 'Rollback', icon: 'loop' },
       { to: '/errors', label: 'Errors', icon: 'warning' },
       { to: '/observability', label: 'Observability', icon: 'telescope' },
       { to: '/audit', label: 'Audit log', icon: 'list' },
@@ -142,6 +144,7 @@ const pageTitles: Record<string, { title: string; sub: string }> = {
   '/activity': { title: 'Activity', sub: 'Administrative and system events over time' },
   '/feedback': { title: 'Feedback', sub: 'Customer feedback and feature requests' },
   '/system': { title: 'System', sub: 'API, infrastructure and service health' },
+  '/rollback': { title: 'Rollback', sub: 'Roll Rayern back to an earlier working deployment' },
   '/errors': { title: 'Errors', sub: 'Recent failures across services' },
   '/observability': { title: 'Observability', sub: 'Traces, latency and service performance' },
   '/audit': { title: 'Audit log', sub: 'Administrative and system events' },
@@ -470,6 +473,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
             <Route path="/activity" element={<ActivityPage />} />
             <Route path="/feedback" element={<FeedbackPage />} />
             <Route path="/system" element={<SystemPage />} />
+            <Route path="/rollback" element={<RollbackPage />} />
             <Route path="/errors" element={<ErrorsPage />} />
             <Route path="/observability" element={<ObservabilityPage />} />
             <Route path="/audit" element={<AuditPage />} />

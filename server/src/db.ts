@@ -605,4 +605,23 @@ export async function initDb(): Promise<void> {
       declared      JSONB,
       updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
     )`)
+
+  // Deployment rollback history for Rayern: who rolled back which service,
+  // when, and from which deployment to which. Written only by the Rollback
+  // route; one row per requested rollback (updated with the provider outcome).
+  await query(`CREATE TABLE IF NOT EXISTS rayern_rollbacks (
+      id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      service            TEXT NOT NULL CHECK (service IN ('backend','frontend')),
+      provider           TEXT NOT NULL,
+      actor              TEXT NOT NULL,
+      from_deployment_id TEXT NOT NULL DEFAULT '',
+      from_label         TEXT NOT NULL DEFAULT '',
+      to_deployment_id   TEXT NOT NULL,
+      to_label           TEXT NOT NULL DEFAULT '',
+      status             TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','succeeded','failed')),
+      error              TEXT,
+      created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+      completed_at       TIMESTAMPTZ
+    )`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_rayern_rollbacks_created ON rayern_rollbacks (created_at DESC)`)
 }

@@ -255,6 +255,18 @@ export const config = {
     historyRollupWindowHours: envNumber('TELEMETRY_HISTORY_ROLLUP_WINDOW_HOURS', 48, 1, 8_760),
   },
 
+  /* ----------------------- Rayern deployment rollback ---------------------- */
+  // Provider credentials used ONLY by the dashboard backend to list Rayern's
+  // live deployments and to roll one back. Never sent to the browser.
+  rollback: {
+    renderApiKey: process.env.RAYERN_RENDER_API_KEY?.trim() ?? '',
+    renderServiceId: trimmed('RAYERN_RENDER_SERVICE_ID'),
+    vercelApiToken: process.env.RAYERN_VERCEL_API_TOKEN?.trim() ?? '',
+    vercelProjectId: trimmed('RAYERN_VERCEL_PROJECT_ID'),
+    /** Optional: set when the Vercel project belongs to a team. */
+    vercelTeamId: trimmed('RAYERN_VERCEL_TEAM_ID'),
+  },
+
   /* --------------------- Deterministic health thresholds ------------------- */
   health: {
     /** Samples required before latency/availability metrics are reported at all
