@@ -29,7 +29,6 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 beforeEach(() => {
-  localStorage.clear()
   vi.unstubAllGlobals()
 })
 
@@ -42,7 +41,6 @@ afterEach(() => {
 describe('apiRequest session handling', () => {
   test('a UNAUTHENTICATED 401 from the dashboard ends the session', async () => {
     const api = await loadApi()
-    localStorage.setItem('rayern_admin_token', 'valid-looking-token')
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -60,7 +58,6 @@ describe('apiRequest session handling', () => {
 
   test('a proxied upstream 401/failure does not end an otherwise valid session', async () => {
     const api = await loadApi()
-    localStorage.setItem('rayern_admin_token', 'valid-looking-token')
     // What the proxy now answers when Rayern rejects the service account.
     vi.stubGlobal(
       'fetch',
@@ -81,8 +78,6 @@ describe('apiRequest session handling', () => {
     })
 
     expect(events).toEqual([])
-    // The token is still there: nothing about this failure invalidated it.
-    expect(localStorage.getItem('rayern_admin_token')).toBe('valid-looking-token')
   })
 
   test('a bare 401 with no dashboard code is treated as a failed request, not expiry', async () => {
@@ -96,9 +91,8 @@ describe('apiRequest session handling', () => {
     expect(events).toEqual([])
   })
 
-  test('GET /auth/me reports the operator the token belongs to', async () => {
+  test('GET /auth/me reports the operator the session belongs to', async () => {
     const api = await loadApi()
-    localStorage.setItem('rayern_admin_token', 'valid-looking-token')
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => jsonResponse(200, { operator: { name: 'Ada', email: 'ada@rayern.test', role: 'admin' } })),

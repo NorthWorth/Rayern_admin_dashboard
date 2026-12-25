@@ -18,7 +18,7 @@ import { auditService } from '../services/audit'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(apiRequest).mockResolvedValue([])
+  vi.mocked(apiRequest).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50 })
 })
 
 describe('errorsService.list', () => {

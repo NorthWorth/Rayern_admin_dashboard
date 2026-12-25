@@ -90,7 +90,7 @@ const PAYLOADS: Record<string, unknown> = {
       telemetry: {},
     },
   },
-  '/audit': [],
+  '/audit': { items: [], total: 0, page: 1, pageSize: 50 },
   '/errors': [],
   '/marketing/metrics': {
     consent: { optedIn: 3, optedOut: 1, unknown: 6 },

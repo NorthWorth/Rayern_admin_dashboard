@@ -47,7 +47,7 @@ export function ActivityPage() {
   const q = useQuery(() => auditService.list({ search: debouncedSearch, actorKind }), [debouncedSearch, actorKind])
   usePageRefresh([q])
 
-  const events = q.data ?? []
+  const events = q.data?.items ?? []
 
   const byDay = useMemo(() => {
     const groups = new Map<string, AuditEvent[]>()
@@ -153,7 +153,7 @@ export function ActivityPage() {
 
       <div className="rounded-lg border border-ink-200 bg-white px-4 py-3 text-xs text-ink-500">
         <p>
-          The feed shows the newest 500 recorded events, newest first. Filters run on the server, so a narrow filter can
+          The feed shows the newest 50 recorded events, newest first. Filters run on the server, so a narrow filter can
           hide older events that fall outside that window.
         </p>
         <p className="mt-1">

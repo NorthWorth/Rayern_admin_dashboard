@@ -25,6 +25,7 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { query } from '../db'
 import { recordAudit, adminActor } from '../audit'
+import { requireReauth } from '../auth'
 import { sanitizeEmailHtml, wrapHtmlFragment, senderIdentity } from '../emailer'
 import { deliverEmail, expansionMessageCount, findCompletedGroup } from '../emailDelivery'
 import { checkQuota } from '../emailUsage'
@@ -651,7 +652,7 @@ router.post('/campaigns/preview', async (req, res, next) => {
  * through the existing BCC-only expansion pipeline (quota + idempotency
  * enforced there before any provider call).
  */
-router.post('/campaigns/send', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/campaigns/send', requireReauth, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const parsed = CampaignBody.extend({
       idempotencyKey: z.string().uuid().optional(),

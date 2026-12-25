@@ -42,7 +42,7 @@ const EVENT = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(auditService.list).mockResolvedValue([EVENT])
+  vi.mocked(auditService.list).mockResolvedValue({ items: [EVENT], total: 1, page: 1, pageSize: 50 })
 })
 
 describe('Activity filters reach the data source', () => {

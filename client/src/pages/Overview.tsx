@@ -98,7 +98,7 @@ export function OverviewPage() {
   const totalUsers = usersQ.data?.totalUsers ?? metricsQ.data?.registeredAccounts ?? null
   const billing = revenueQ.data?.kind === 'populated' ? revenueQ.data.billing : null
   const sync = systemQ.data?.sync ?? null
-  const recentEvents = (auditQ.data ?? []).slice(0, 6)
+  const recentEvents = (auditQ.data?.items ?? []).slice(0, 6)
   const openErrors = errorsQ.data ?? []
   // Consent comes from Rayern's authoritative `marketingConsent` aggregate, not
   // the dashboard's own (unpopulated) marketing tables.

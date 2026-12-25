@@ -41,7 +41,9 @@ async function invoke(
     (l) => l.route?.path === path && l.route.methods?.[method],
   )
   if (!layer) throw new Error(`${method.toUpperCase()} ${path} is not registered`)
-  const handler = layer.route.stack[0].handle
+  // The route handler is last; earlier stack entries are middleware (e.g. re-auth).
+  const stack = layer.route.stack as Array<{ handle: (req: any, res: any, next: (err: unknown) => void) => unknown }>
+  const handler = stack[stack.length - 1].handle
   const out: MockRes = { status: 200, headers: {} }
   const res = {
     status(code: number) {

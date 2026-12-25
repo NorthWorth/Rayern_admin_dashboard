@@ -368,15 +368,41 @@ export interface AuditEvent {
 export interface AuditFilters {
   search?: string
   actorKind?: AuditActorKind | 'all'
+  /** ISO date (YYYY-MM-DD) or timestamp, inclusive lower bound. */
+  from?: string
+  /** ISO date (YYYY-MM-DD) or timestamp, inclusive upper bound. */
+  to?: string
+  page?: number
+  pageSize?: number
+}
+
+export interface AuditPage {
+  items: AuditEvent[]
+  total: number
+  page: number
+  pageSize: number
 }
 
 /* --------------------------------- Auth ----------------------------------- */
-
 export interface AdminOperator {
   name: string
   email: string
   role: string
+  totpEnabled?: boolean
 }
+
+/** One dashboard admin row from GET /admins. */
+export interface DashboardAdmin {
+  id: ID
+  name: string
+  email: string
+  role: string
+  totpEnabled: boolean
+  disabled: boolean
+  disabledAt: string | null
+  createdAt: string
+}
+
 
 /* -------------------------------- Revenue --------------------------------- */
 

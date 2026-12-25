@@ -5,6 +5,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { query } from '../db'
+import { requireReauth } from '../auth'
 import { adminActor, recordAudit } from '../audit'
 
 const router = Router()
@@ -97,7 +98,7 @@ router.get('/', async (req, res, next) => {
 const ErrorId = z.string().uuid()
 const ClearQuery = z.object({ before: z.string().datetime() })
 
-router.delete('/:id', async (req, res, next) => {
+router.delete('/:id', requireReauth, async (req, res, next) => {
   try {
     const id = ErrorId.safeParse(req.params.id)
     if (!id.success) {
@@ -122,7 +123,7 @@ router.delete('/:id', async (req, res, next) => {
   }
 })
 
-router.delete('/', async (req, res, next) => {
+router.delete('/', requireReauth, async (req, res, next) => {
   try {
     const parsed = ClearQuery.safeParse(req.query)
     if (!parsed.success) {

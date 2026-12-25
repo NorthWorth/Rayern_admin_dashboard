@@ -31,7 +31,7 @@ export interface ApiError {
  * UI can show *why* it failed instead of a generic message:
  *  - `status`        — HTTP status code (401, 429, 500, …)
  *  - `code`          — server error code from the response envelope, when present
- *                      (e.g. `UNAUTHENTICATED`, `ADMIN_ACCESS_REQUIRED`)
+ *                      (e.g. `UNAUTHENTICATED`, `REAUTH_REQUIRED`)
  *  - `retryAfterSec` — seconds until a retry may be appropriate, parsed from
  *                      `Retry-After` / `X-RateLimit-Reset` on 429/503 responses
  */
@@ -78,39 +78,33 @@ export function parseRetryAfter(res: Response, now = Date.now()): number | null 
 
 /* ------------------------------ Admin session ------------------------------ */
 
-const TOKEN_KEY = 'rayern_admin_token'
-const OPERATOR_KEY = 'rayern_admin_operator'
-
-export interface LoginResponse {
-  token: string
-  operator: AdminOperator
-}
+/**
+ * The admin session lives in an httpOnly cookie set by the backend; JavaScript
+ * never sees the token and nothing is kept in localStorage. Only the operator
+ * display identity is cached in memory for the current page load.
+ */
+let currentOperator: AdminOperator | null = null
 
 export const session = {
-  token(): string | null {
-    return localStorage.getItem(TOKEN_KEY)
-  },
   operator(): AdminOperator | null {
-    const raw = localStorage.getItem(OPERATOR_KEY)
-    if (!raw) return null
-    try {
-      return JSON.parse(raw) as AdminOperator
-    } catch {
-      return null
-    }
+    return currentOperator
   },
-  set(login: LoginResponse): void {
-    localStorage.setItem(TOKEN_KEY, login.token)
-    localStorage.setItem(OPERATOR_KEY, JSON.stringify(login.operator))
+  setOperator(operator: AdminOperator | null): void {
+    currentOperator = operator
   },
   clear(): void {
-    localStorage.removeItem(TOKEN_KEY)
-    localStorage.removeItem(OPERATOR_KEY)
+    currentOperator = null
   },
 }
 
-/** Fired when the backend rejects the admin token (401) so the app can re-auth. */
+/** Fired when the backend rejects the admin session (401) so the app can re-auth. */
 export const AUTH_EVENT = 'rayern:auth-expired'
+
+export interface LoginResponse {
+  totpRequired?: boolean
+  operator?: AdminOperator
+  expiresAt?: string
+}
 
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
@@ -119,18 +113,50 @@ export interface RequestOptions {
   headers?: Record<string, string>
 }
 
+/* ------------------------- Re-auth password prompt ------------------------ */
+
+type ReauthHandler = () => Promise<boolean>
+let reauthHandler: ReauthHandler | null = null
+
+/** The shell registers a password prompt; apiRequest uses it on REAUTH_REQUIRED. */
+export function setReauthHandler(handler: ReauthHandler | null): void {
+  reauthHandler = handler
+}
+
+/** POST /auth/reauth — confirm the operator's password for sensitive actions. */
+export async function reauth(password: string): Promise<void> {
+  if (!API_BASE_URL) throw new HttpError('Dashboard API is not configured.', undefined)
+  const res = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/reauth`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+    credentials: 'include',
+  })
+  if (!res.ok) {
+    let message = `Password confirmation failed (${res.status})`
+    try {
+      const payload = (await res.json()) as { error?: string | { message?: string } }
+      if (typeof payload.error === 'string') message = payload.error
+      else if (payload.error && typeof payload.error.message === 'string') message = payload.error.message
+    } catch {
+      // keep default
+    }
+    throw new HttpError(message, res.status)
+  }
+}
+
 /**
- * In-flight GETs, keyed by URL + session token. Concurrent identical reads
- * (a StrictMode double-mounted effect, two cards asking for the same
- * endpoint, an Update click landing while a first request is still out)
- * share one network request instead of issuing duplicates. Only settled
- * requests are shared — nothing is cached, so an Update always fetches anew.
+ * In-flight GETs, keyed by URL. Concurrent identical reads (a StrictMode
+ * double-mounted effect, two cards asking for the same endpoint, an Update
+ * click landing while a first request is still out) share one network request
+ * instead of issuing duplicates. Only settled requests are shared — nothing is
+ * cached, so an Update always fetches anew.
  */
 const inflightGet = new Map<string, Promise<unknown>>()
 
 /**
  * Single place where the app talks to the dashboard backend.
- * Extend here (auth headers, retries, tracing headers) as the backend matures.
+ * The httpOnly session cookie travels automatically (credentials: 'include').
  */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   if (!API_BASE_URL) {
@@ -139,17 +165,16 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const method = options.method ?? 'GET'
   const url = `${API_BASE_URL.replace(/\/$/, '')}${path}`
-  const token = session.token()
 
   // Share only fire-and-forget GETs: an aborted request would cancel its
   // other readers, and non-GETs must never be collapsed together.
-  const shareKey = method === 'GET' && options.signal === undefined ? `${url}\u0000${token ?? ''}` : null
+  const shareKey = method === 'GET' && options.signal === undefined ? url : null
   if (shareKey !== null) {
     const pending = inflightGet.get(shareKey)
     if (pending) return pending as Promise<T>
   }
 
-  const request = executeRequest<T>(url, method, options, token)
+  const request = executeWithReauth<T>(url, method, options)
   if (shareKey !== null) {
     inflightGet.set(shareKey, request)
     void request
@@ -159,6 +184,29 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       })
   }
   return request
+}
+
+/**
+ * Runs a request; if the server answers 403 REAUTH_REQUIRED, asks the operator
+ * for their password through the shell's prompt, confirms it with the server
+ * and retries the original request once.
+ */
+async function executeWithReauth<T>(
+  url: string,
+  method: NonNullable<RequestOptions['method']>,
+  options: RequestOptions,
+): Promise<T> {
+  try {
+    return await executeRequest<T>(url, method, options)
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 403 && err.code === 'REAUTH_REQUIRED' && reauthHandler) {
+      const confirmed = await reauthHandler()
+      if (confirmed) {
+        return executeRequest<T>(url, method, options)
+      }
+    }
+    throw err
+  }
 }
 
 let requestSeq = 0
@@ -171,7 +219,6 @@ async function executeRequest<T>(
   url: string,
   method: NonNullable<RequestOptions['method']>,
   options: RequestOptions,
-  token: string | null,
 ): Promise<T> {
   const correlationId = options.headers?.['x-correlation-id'] ?? nextCorrelationId()
   const res = await fetch(url, {
@@ -180,7 +227,6 @@ async function executeRequest<T>(
       Accept: 'application/json',
       'x-correlation-id': correlationId,
       ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers ?? {}),
     },
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -233,38 +279,68 @@ async function executeRequest<T>(
 }
 
 /**
- * `GET /auth/me` — confirms the stored token is still accepted by the
+ * `GET /auth/me` — confirms the session cookie is still accepted by the
  * dashboard backend and returns the operator it belongs to. Used once at
  * startup so a protected route cannot be entered (by URL or by reload) on the
- * strength of a stale or revoked token sitting in localStorage.
+ * strength of a revoked or expired session.
  */
 export async function me(signal?: AbortSignal): Promise<AdminOperator> {
   const body = await apiRequest<{ operator?: AdminOperator } | AdminOperator>('/auth/me', { signal })
   const operator = (body as { operator?: AdminOperator }).operator ?? (body as AdminOperator)
+  session.setOperator(operator)
   return operator
 }
 
-/** POST /auth/login against the dashboard backend. */
-export async function login(email: string, password: string): Promise<LoginResponse> {
+/** POST /auth/login against the dashboard backend (sets the session cookie). */
+export async function login(email: string, password: string, totp?: string): Promise<LoginResponse> {
   if (!API_BASE_URL) {
     throw new HttpError('Dashboard API is not configured (VITE_ADMIN_API_URL is not set).', undefined)
   }
   const res = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/login`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, ...(totp ? { totp } : {}) }),
+    credentials: 'include',
   })
   if (!res.ok) {
     let message = `Login failed (${res.status})`
+    let code: string | undefined
     try {
-      const payload = (await res.json()) as { error?: string }
+      const payload = (await res.json()) as { error?: string; code?: string }
       message = payload.error ?? message
+      code = payload.code
     } catch {
       // keep default
     }
-    throw new HttpError(message, res.status)
+    throw new HttpError(message, res.status, { code })
   }
-  return (await res.json()) as LoginResponse
+  const body = (await res.json()) as LoginResponse
+  if (body.operator) session.setOperator(body.operator)
+  return body
+}
+
+/** POST /auth/logout — revokes the server-side session and clears the cookie. */
+export async function logout(): Promise<void> {
+  try {
+    if (API_BASE_URL) {
+      await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/logout`, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+      })
+    }
+  } finally {
+    session.clear()
+  }
+}
+
+/** POST /auth/logout-all — revokes every session for this operator. */
+export async function logoutAll(): Promise<void> {
+  try {
+    await apiRequest('/auth/logout-all', { method: 'POST' })
+  } finally {
+    session.clear()
+  }
 }
 
 /**

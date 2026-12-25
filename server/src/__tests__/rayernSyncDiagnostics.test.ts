@@ -20,6 +20,25 @@ import { createServer, type Server } from 'node:http'
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 
+vi.mock('../sessions', () => ({
+  SESSION_TTL_MS: 4 * 60 * 60 * 1000,
+  REAUTH_WINDOW_MS: 5 * 60 * 1000,
+  getActiveSession: async (sid: string) =>
+    sid
+      ? {
+          id: sid,
+          adminId: '1',
+          email: 'admin@rayern.com.ng',
+          name: 'Admin',
+          role: 'admin',
+          totpEnabled: false,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          revokedAt: null,
+          reauthAt: new Date(),
+        }
+      : null,
+}))
+
 const SYNC_PORT = 54392
 const EMBEDDED_PORT = 54391
 const MONITORING_TOKEN = 'diag-monitoring-token'
@@ -198,7 +217,7 @@ describe('server-side Rayern sync diagnostics', () => {
       const anonymous = await fetch(`${base}/rayern/sync-diagnostics`)
       expect(anonymous.status).toBe(401)
 
-      const token = signAdminToken({ sub: '1', email: 'admin@rayern.com.ng', name: 'Admin', role: 'admin' })
+      const token = signAdminToken({ sub: '1', email: 'admin@rayern.com.ng', name: 'Admin', role: 'admin', sid: 'diag-session' })
       const res = await fetch(`${base}/rayern/sync-diagnostics?limit=5`, {
         headers: { Authorization: `Bearer ${token}` },
       })

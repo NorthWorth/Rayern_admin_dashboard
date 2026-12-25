@@ -49,6 +49,7 @@ import rayernAdminRoutes from './routes/rayernAdmin'
 import rayernInternalRoutes from './routes/rayernInternal'
 import rayernPushRoutes from './routes/rayernPush'
 import rollbackRoutes from './routes/rollback'
+import adminsRoutes from './routes/admins'
 import { metricsRouter, METRICS_EXEMPT_PATHS } from './routes/metrics'
 import { startSyncWorker } from './rayernSync'
 import { initTelemetry, telemetryMiddleware } from './telemetry'
@@ -149,6 +150,8 @@ app.use('/rayern', requireAdmin, rayernInternalRoutes)
 // Rayern deployment rollback (Render backend, Vercel frontend). Admin-only;
 // provider credentials stay on this server and never reach the browser.
 app.use('/rollback', requireAdmin, rollbackRoutes)
+// Dashboard operator management (list, disable, re-enable). Admin-only.
+app.use('/admins', requireAdmin, adminsRoutes)
 
 /* ------------------------------ Static SPA -------------------------------- */
 

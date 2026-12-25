@@ -13,6 +13,9 @@
  */
 import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod'
+import crypto from 'node:crypto'
+import { query } from '../db'
+import { requireReauth } from '../auth'
 import { adminActor, recordAudit } from '../audit'
 import {
   checkRayernHealth,
@@ -27,8 +30,27 @@ import {
 
 const router = Router()
 
-/** One rollback at a time: prevents accidental double submits. */
-let rollbackInFlight = false
+/**
+ * One rollback at a time across every instance: a database row is claimed
+ * atomically and expires, so a crashed instance cannot block rollback forever.
+ */
+async function acquireRollbackLock(): Promise<string | null> {
+  const owner = crypto.randomUUID()
+  const rows = await query<{ owner: string }>(
+    `INSERT INTO rollback_locks (id, owner, acquired_at, expires_at)
+     VALUES (1, $1, now(), now() + interval '15 minutes')
+     ON CONFLICT (id) DO UPDATE
+       SET owner = EXCLUDED.owner, acquired_at = now(), expires_at = now() + interval '15 minutes'
+       WHERE rollback_locks.expires_at <= now()
+     RETURNING owner`,
+    [owner],
+  )
+  return rows.length > 0 && rows[0].owner === owner ? owner : null
+}
+
+async function releaseRollbackLock(owner: string): Promise<void> {
+  await query(`DELETE FROM rollback_locks WHERE id = 1 AND owner = $1`, [owner])
+}
 
 /* ------------------------------- Overview --------------------------------- */
 
@@ -57,7 +79,7 @@ function fail(res: Response, status: number, code: string, message: string): voi
   res.status(status).json({ success: false, error: { code, message } })
 }
 
-router.post('/', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/', requireReauth, async (req: Request, res: Response, next: NextFunction) => {
   const parsed = RollbackBody.safeParse(req.body)
   if (!parsed.success) {
     fail(res, 400, 'VALIDATION_ERROR', 'service must be backend or frontend, and targetDeploymentId is required.')
@@ -65,11 +87,17 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
   }
   const { service, targetDeploymentId } = parsed.data
 
-  if (rollbackInFlight) {
+  let lockOwner: string | null = null
+  try {
+    lockOwner = await acquireRollbackLock()
+  } catch (err) {
+    next(err)
+    return
+  }
+  if (!lockOwner) {
     fail(res, 409, 'ROLLBACK_IN_PROGRESS', 'Another rollback is already in progress. Wait for it to finish.')
     return
   }
-  rollbackInFlight = true
 
   try {
     const state: RollbackServiceState = service === 'backend' ? await fetchRenderState() : await fetchVercelState()
@@ -142,7 +170,7 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
   } catch (err) {
     next(err)
   } finally {
-    rollbackInFlight = false
+    await releaseRollbackLock(lockOwner).catch(() => undefined)
   }
 })
 

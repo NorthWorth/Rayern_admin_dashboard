@@ -199,6 +199,43 @@ export async function initDb(): Promise<void> {
     )
   `)
 
+  // Operator session + second-factor + disable columns (added in place so
+  // existing deployments migrate on boot without data loss).
+  await query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ`)
+  await query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT false`)
+  await query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_secret TEXT`)
+  await query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`)
+  await query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT`)
+  await query(`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS totp_enrolled_at TIMESTAMPTZ`)
+
+  // Server-side revocable operator sessions. Every authenticated dashboard
+  // request checks the row, so revocation takes effect immediately.
+  await query(`
+    CREATE TABLE IF NOT EXISTS admin_sessions (
+      id          UUID PRIMARY KEY,
+      admin_id    UUID NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at  TIMESTAMPTZ NOT NULL,
+      revoked_at  TIMESTAMPTZ,
+      reauth_at   TIMESTAMPTZ,
+      ip          TEXT NOT NULL DEFAULT '',
+      user_agent  TEXT NOT NULL DEFAULT ''
+    )
+  `)
+  await query(`CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions (admin_id)`)
+  await query(`CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions (expires_at)`)
+
+  // Cross-instance rollback lock: one row, claimed atomically, expires so a
+  // crashed instance can never block rollback forever.
+  await query(`
+    CREATE TABLE IF NOT EXISTS rollback_locks (
+      id          INTEGER PRIMARY KEY CHECK (id = 1),
+      owner       TEXT NOT NULL,
+      acquired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at  TIMESTAMPTZ NOT NULL
+    )
+  `)
+
   await query(`
     CREATE TABLE IF NOT EXISTS accounts (
       id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),

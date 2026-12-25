@@ -17,9 +17,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
  * operator out.
  */
 
-const TOKEN_KEY = 'rayern_admin_token'
-const OPERATOR_KEY = 'rayern_admin_operator'
-
 const ORIGINAL_ENV = { ...import.meta.env }
 
 /** Shells rendered by the current test, unmounted in `afterEach`. */
@@ -61,22 +58,19 @@ async function renderShell(fetchImpl: FetchHandler) {
 }
 
 beforeEach(() => {
-  localStorage.clear()
   vi.unstubAllGlobals()
 })
 
 afterEach(() => {
   for (const view of mounted) view.unmount()
   mounted = []
-  localStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Object.assign(import.meta.env, ORIGINAL_ENV)
 })
 
 describe('startup session check', () => {
-  test('a token the backend accepts renders the console', async () => {
-    localStorage.setItem(TOKEN_KEY, 'live-token')
+  test('a session the backend accepts renders the console', async () => {
     const seen: string[] = []
 
     const { screen, waitFor } = await renderShell(async (url) => {
@@ -91,14 +85,9 @@ describe('startup session check', () => {
 
     expect(seen).toEqual(['https://dashboard.test/auth/me'])
     expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument()
-    // A valid session keeps its token: nothing was invalidated.
-    expect(localStorage.getItem(TOKEN_KEY)).toBe('live-token')
   })
 
-  test('a token the backend rejects ends the session and asks for sign-in', async () => {
-    localStorage.setItem(TOKEN_KEY, 'revoked-token')
-    localStorage.setItem(OPERATOR_KEY, JSON.stringify({ name: 'Ada', email: 'ada@rayern.test' }))
-
+  test('a session the backend rejects ends the session and asks for sign-in', async () => {
     const { screen, waitFor } = await renderShell(async () =>
       jsonResponse(401, {
         success: false,
@@ -111,23 +100,17 @@ describe('startup session check', () => {
     // The operator is told why, instead of being dropped on a blank login page.
     expect(screen.getByRole('alert')).toHaveTextContent(/Your session ended/)
     expect(screen.queryByText('Founder dashboard')).not.toBeInTheDocument()
-    // The rejected token is discarded, so a reload cannot resurrect the console.
-    expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
-    expect(localStorage.getItem(OPERATOR_KEY)).toBeNull()
   })
 
   test('an unreachable backend does not sign the operator out', async () => {
-    localStorage.setItem(TOKEN_KEY, 'live-token')
-
     const { screen, waitFor } = await renderShell(async () => {
       throw new TypeError('Failed to fetch')
     })
 
     // Network failure is infrastructure trouble, not an expired session: the
-    // console still renders and the token is kept for the retry.
+    // console still renders and lets each page report its own error.
     await waitFor(() => expect(screen.getByText('Founder dashboard')).toBeInTheDocument())
 
     expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument()
-    expect(localStorage.getItem(TOKEN_KEY)).toBe('live-token')
   })
 })

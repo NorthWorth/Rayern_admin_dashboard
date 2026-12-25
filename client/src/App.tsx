@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import { NavLink, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { OverviewPage } from './pages/Overview'
 
@@ -20,11 +21,14 @@ import { SettingsPage } from './pages/Settings'
 import { RollbackPage } from './pages/Rollback'
 import { LoginPage } from './pages/Login'
 import { UnsubscribePage } from './pages/Unsubscribe'
+import { UsersPage } from './pages/Users'
 import { Button } from './components/ui/Button'
+import { Modal } from './components/ui/Modal'
+import { Field, Input } from './components/ui/Input'
 import { ToastProvider } from './components/ui/Toast'
 import { RefreshControl } from './components/RefreshControl'
 import { RefreshProvider } from './hooks/usePageRefresh'
-import { AUTH_EVENT, DEMO_MODE, HttpError, me, session } from './lib/api'
+import { AUTH_EVENT, DEMO_MODE, HttpError, logout, me, reauth, session, setReauthHandler } from './lib/api'
 import { clsx } from './lib/utils'
 
 interface NavItem {
@@ -58,6 +62,7 @@ const NAV: Array<{ section: string; items: NavItem[] }> = [
   {
     section: 'Monetisation',
     items: [
+      { to: '/users', label: 'Users', icon: 'users' },
       { to: '/revenue', label: 'Revenue', icon: 'revenue' },
       { to: '/emails', label: 'Email', icon: 'mail' },
       { to: '/metrics', label: 'Platform metrics', icon: 'chart' },
@@ -138,6 +143,7 @@ const pageTitles: Record<string, { title: string; sub: string }> = {
   '/funnels': { title: 'Funnels', sub: 'Visitor to paid, stage by stage' },
   '/retention': { title: 'Retention & engagement', sub: 'Returning usage and cohort durability' },
   '/adoption': { title: 'Product adoption', sub: 'Which modules workspaces actually use' },
+  '/users': { title: 'Users', sub: 'Account directory — name, email, verification, status and signup date' },
   '/metrics': { title: 'Platform metrics', sub: 'Accounts, workspaces and growth — privacy-safe aggregates' },
   '/revenue': { title: 'Revenue', sub: 'MRR, ARR and subscription metrics reported by Rayern' },
   '/emails': { title: 'Email', sub: 'Composer, consent-gated campaigns and recipient selection' },
@@ -209,6 +215,89 @@ function SidebarFooter() {
       <p className="text-xs font-medium text-white">{operator?.name ?? 'Admin'}</p>
       <p className="text-[11px] text-ink-400">{operator?.email ?? 'support@rayern.com.ng'}</p>
     </div>
+  )
+}
+
+/**
+ * Password prompt used when a sensitive action answers 403 REAUTH_REQUIRED.
+ * Registers itself with the API client and resolves once the password is
+ * confirmed (or the operator cancels).
+ */
+function ReauthGate() {
+  const [open, setOpen] = useState(false)
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const resolverRef = useRef<((ok: boolean) => void) | null>(null)
+
+  useEffect(() => {
+    setReauthHandler(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolverRef.current = resolve
+          setPassword('')
+          setError(null)
+          setOpen(true)
+        }),
+    )
+    return () => setReauthHandler(null)
+  }, [])
+
+  const finish = (ok: boolean): void => {
+    if (busy) return
+    setOpen(false)
+    const resolve = resolverRef.current
+    resolverRef.current = null
+    resolve?.(ok)
+  }
+
+  async function submit(e: FormEvent): Promise<void> {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await reauth(password)
+      setBusy(false)
+      finish(true)
+    } catch (err) {
+      setBusy(false)
+      setError(err instanceof Error ? err.message : 'Password confirmation failed')
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => finish(false)}
+      title="Confirm your password"
+      description="This action is sensitive. Enter your password again to continue."
+    >
+      <form onSubmit={(e) => void submit(e)} className="space-y-4">
+        <Field label="Password">
+          <Input
+            type="password"
+            autoComplete="current-password"
+            autoFocus
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </Field>
+        {error ? (
+          <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={() => finish(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy ? 'Confirming…' : 'Confirm'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -370,10 +459,7 @@ function AuthedApp() {
   // or revoked. When one is present the shell asks the backend once
   // (`GET /auth/me`) before rendering any protected route, so entering a URL
   // directly (or reloading) cannot display protected pages on a dead token.
-  const [state, setState] = useState<AuthState>(() => {
-    if (DEMO_MODE) return 'authed'
-    return session.token() !== null ? 'checking' : 'anon'
-  })
+  const [state, setState] = useState<AuthState>(() => (DEMO_MODE ? 'authed' : 'checking'))
   const [sessionExpired, setSessionExpired] = useState(false)
 
   useEffect(() => {
@@ -386,7 +472,7 @@ function AuthedApp() {
       .catch((err: unknown) => {
         if (cancelled) return
         if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
-          // The backend rejected this token: end the session exactly once.
+          // The backend rejected this session: end it exactly once.
           session.clear()
           setSessionExpired(err.status === 401)
           setState('anon')
@@ -435,13 +521,18 @@ function AuthedApp() {
   }
 
   return (
-    <Shell
-      onSignOut={() => {
-        session.clear()
-        // Demo mode has no session to end — stay on the console.
-        setState(DEMO_MODE ? 'authed' : 'anon')
-      }}
-    />
+    <>
+      <ReauthGate />
+      <Shell
+        onSignOut={() => {
+          // Revoke the server-side session, then clear local state.
+          if (!DEMO_MODE) void logout().catch(() => undefined)
+          session.clear()
+          // Demo mode has no session to end — stay on the console.
+          setState(DEMO_MODE ? 'authed' : 'anon')
+        }}
+      />
+    </>
   )
 }
 
@@ -463,9 +554,9 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
             <Route path="/funnels" element={<FunnelsPage />} />
             <Route path="/retention" element={<RetentionPage />} />
             <Route path="/adoption" element={<AdoptionPage />} />
-            {/* Account and workspace directories were consolidated into
-                Platform metrics; old links land on the aggregates. */}
-            <Route path="/users" element={<Navigate to="/metrics" replace />} />
+            {/* Account directory restored; the workspace directory still
+                lands on the Platform metrics aggregates. */}
+            <Route path="/users" element={<UsersPage />} />
             <Route path="/workspaces" element={<Navigate to="/metrics" replace />} />
             <Route path="/metrics" element={<MetricsPage />} />
             <Route path="/revenue" element={<RevenuePage />} />

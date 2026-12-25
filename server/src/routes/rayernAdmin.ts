@@ -33,7 +33,7 @@ import { Router } from 'express'
 import type { Response as ExpressResponse } from 'express'
 import { z } from 'zod'
 import { config, rayernAdminProxyEnabled } from '../config'
-import { requireAuth, requireAdmin } from '../auth'
+import { requireAuth, requireAdmin, requireReauth } from '../auth'
 import { adminActor, recordAudit } from '../audit'
 import { logOutboundRayern } from '../requestContext'
 
@@ -461,7 +461,7 @@ router.post('/admin/campaigns/preview', requireAuth, requireAdmin, async (req, r
   }
 })
 
-router.post('/admin/campaigns/send', requireAuth, requireAdmin, async (req, res) => {
+router.post('/admin/campaigns/send', requireAuth, requireAdmin, requireReauth, async (req, res) => {
   try {
     const parsed = SendBody.safeParse(req.body)
     if (!parsed.success) {
@@ -476,7 +476,18 @@ router.post('/admin/campaigns/send', requireAuth, requireAdmin, async (req, res)
     }
     // Idempotency travels in the body (contract §5.3) so Rayern replays a
     // duplicate send instead of dispatching twice.
-    relay(res, await forwardToRayern('POST', '/api/v1/admin/campaigns/send', parsed.data))
+    const upstream = await forwardToRayern('POST', '/api/v1/admin/campaigns/send', parsed.data)
+    if (upstream.status >= 200 && upstream.status < 300) {
+      // Subject line and audience type only — never the body or recipient emails.
+      await recordAudit(
+        req.admin ? adminActor(req.admin) : 'unknown-admin',
+        'admin',
+        'campaign.sent',
+        'campaign',
+        { subject: parsed.data.subject, audienceType: parsed.data.audience.type },
+      ).catch(() => undefined)
+    }
+    relay(res, upstream)
   } catch (err) {
     relayError(res, err)
   }

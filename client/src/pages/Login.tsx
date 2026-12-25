@@ -2,16 +2,21 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Button } from '../components/ui/Button'
 import { Field, Input } from '../components/ui/Input'
-import { login, session } from '../lib/api'
+import { login } from '../lib/api'
 
 /**
  * Admin login against the dedicated dashboard backend.
  * Shown whenever there is no active admin session while the backend is
  * connected. Demo data mode does not require login.
+ *
+ * When the operator has TOTP enrolled the backend answers `totpRequired` and
+ * the form asks for the authenticator code before completing sign-in.
  */
 export function LoginPage({ onSuccess, expired = false }: { onSuccess: () => void; expired?: boolean }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [totpRequired, setTotpRequired] = useState(false)
+  const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
@@ -20,8 +25,12 @@ export function LoginPage({ onSuccess, expired = false }: { onSuccess: () => voi
     setError(null)
     setSubmitting(true)
     try {
-      const res = await login(email.trim(), password)
-      session.set(res)
+      const res = await login(email.trim(), password, totpRequired ? code.trim() : undefined)
+      if (res.totpRequired) {
+        setTotpRequired(true)
+        setCode('')
+        return
+      }
       onSuccess()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed')
@@ -55,7 +64,7 @@ export function LoginPage({ onSuccess, expired = false }: { onSuccess: () => voi
 
           {expired ? (
             <p role="alert" className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              Your session ended (HTTP 401 — the server rejected the token). Sign in again to continue.
+              Your session ended (HTTP 401 — the server rejected the session). Sign in again to continue.
             </p>
           ) : null}
 
@@ -83,14 +92,44 @@ export function LoginPage({ onSuccess, expired = false }: { onSuccess: () => voi
               />
             </Field>
 
+            {totpRequired ? (
+              <Field label="Authentication code" hint="6-digit code from your authenticator app">
+                <Input
+                  type="text"
+                  name="totp"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  maxLength={8}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="123456"
+                />
+              </Field>
+            ) : null}
+
             {error ? (
               <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                 {error}
               </p>
             ) : null}
 
+            {totpRequired ? (
+              <button
+                type="button"
+                className="text-xs font-medium text-ink-500 underline-offset-2 hover:text-ink-800 hover:underline"
+                onClick={() => {
+                  setTotpRequired(false)
+                  setCode('')
+                  setError(null)
+                }}
+              >
+                ← Use a different account
+              </button>
+            ) : null}
+
             <Button type="submit" variant="primary" disabled={submitting} className="w-full">
-              {submitting ? 'Signing in…' : 'Sign in'}
+              {submitting ? 'Signing in…' : totpRequired ? 'Verify and sign in' : 'Sign in'}
             </Button>
           </form>
         </div>

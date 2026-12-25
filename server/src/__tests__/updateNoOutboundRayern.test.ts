@@ -50,6 +50,25 @@ describe('ordinary Update does not call Rayern (local-only refresh)', () => {
       query: vi.fn(async () => []),
     }))
 
+    vi.doMock('../sessions', () => ({
+      SESSION_TTL_MS: 4 * 60 * 60 * 1000,
+      REAUTH_WINDOW_MS: 5 * 60 * 1000,
+      getActiveSession: async (sid: string) =>
+        sid
+          ? {
+              id: sid,
+              adminId: '1',
+              email: 'admin@test.local',
+              name: 'Admin',
+              role: 'admin',
+              totpEnabled: false,
+              expiresAt: new Date(Date.now() + 3_600_000),
+              revokedAt: null,
+              reauthAt: new Date(),
+            }
+          : null,
+    }))
+
     vi.doMock('../rayernSync', async () => {
       const actual = await vi.importActual<typeof import('../rayernSync')>('../rayernSync')
       return {
@@ -113,7 +132,7 @@ describe('ordinary Update does not call Rayern (local-only refresh)', () => {
       import('../routes/rayernInternal'),
       import('../auth'),
     ])
-    token = authModule.signAdminToken({ sub: '1', email: 'admin@test.local', name: 'Admin', role: 'admin' })
+    token = authModule.signAdminToken({ sub: '1', email: 'admin@test.local', name: 'Admin', role: 'admin', sid: 'local-session' })
 
     const app = express()
     app.use(express.json())

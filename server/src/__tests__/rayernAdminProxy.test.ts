@@ -18,6 +18,25 @@ import type { RequestHandler } from 'express'
  * message body is never copied into the audit trail.
  */
 const { auditCalls } = vi.hoisted(() => ({ auditCalls: [] as Array<Record<string, unknown>> }))
+vi.mock('../sessions', () => ({
+  SESSION_TTL_MS: 4 * 60 * 60 * 1000,
+  REAUTH_WINDOW_MS: 5 * 60 * 1000,
+  getActiveSession: async (sid: string) =>
+    sid
+      ? {
+          id: sid,
+          adminId: sid === 'viewer-session' ? 'v1' : 'a1',
+          email: sid === 'viewer-session' ? 'viewer@rayern.test' : 'ops@rayern.test',
+          name: sid === 'viewer-session' ? 'V' : 'Ops',
+          role: sid === 'viewer-session' ? 'viewer' : 'admin',
+          totpEnabled: false,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          revokedAt: null,
+          reauthAt: new Date(),
+        }
+      : null,
+}))
+
 vi.mock('../audit', () => ({
   recordAudit: async (
     actor: string,
@@ -260,7 +279,7 @@ beforeAll(async () => {
 
   const [{ default: rayernRoutes }, authModule] = await Promise.all([import('../routes/rayernAdmin'), import('../auth')])
   authenticate = authModule.authenticate
-  adminToken = authModule.signAdminToken({ sub: 'a1', email: 'ops@rayern.test', name: 'Ops', role: 'admin' })
+  adminToken = authModule.signAdminToken({ sub: 'a1', email: 'ops@rayern.test', name: 'Ops', role: 'admin', sid: 'admin-session' })
 
   const app = express()
   app.use(express.json())
@@ -489,7 +508,7 @@ describe('PATCH /api/v1/admin/feedback/:id', () => {
 describe('feedback authorization', () => {
   it('rejects a non-administrator token with 403 and never reaches Rayern', async () => {
     const authModule = await import('../auth')
-    const viewerToken = authModule.signAdminToken({ sub: 'v1', email: 'viewer@rayern.test', name: 'V', role: 'viewer' })
+    const viewerToken = authModule.signAdminToken({ sub: 'v1', email: 'viewer@rayern.test', name: 'V', role: 'viewer', sid: 'viewer-session' })
     const res = await api('/api/v1/admin/feedback', {}, viewerToken)
     expect(res.status).toBe(403)
     const payload = (await res.json()) as { error: { code: string } }
