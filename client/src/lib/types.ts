@@ -496,6 +496,12 @@ export interface AdminUserRecord {
   lastName?: string | null
   emailVerified?: boolean
   accountStatus?: string
+  isAdmin?: boolean
+  lastLoginAt?: string | null
+  isCustom?: boolean
+  customMonthlyAmount?: number | null
+  customMaxWorkspaces?: number | null
+  customMaxTeamSeats?: number | null
   createdAt?: string
   marketingConsent?: { optedIn: boolean; consentedAt?: string | null; updatedAt?: string | null; source?: string } | null
   workspace?: { id?: string; name?: string; plan?: string } | null
@@ -506,6 +512,10 @@ export interface AdminUserRecord {
     currentPeriodEnd?: string | null
     cancelAtPeriodEnd?: boolean
     hasPaidAccess?: boolean
+    isCustom?: boolean
+    customMonthlyAmount?: number | null
+    customMaxWorkspaces?: number | null
+    customMaxTeamSeats?: number | null
   } | null
 }
 

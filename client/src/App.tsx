@@ -16,6 +16,9 @@ import { RetentionPage } from './pages/Retention'
 import { AdoptionPage } from './pages/Adoption'
 import { ActivityPage } from './pages/Activity'
 import { FeedbackPage } from './pages/Feedback'
+import { RefundsPage } from './pages/Refunds'
+import { SupportCodesPage } from './pages/SupportCodes'
+import { FeatureFlagsPage } from './pages/FeatureFlags'
 import { ReportsPage } from './pages/Reports'
 import { SettingsPage } from './pages/Settings'
 import { RollbackPage } from './pages/Rollback'
@@ -78,6 +81,9 @@ const NAV: Array<{ section: string; items: NavItem[] }> = [
       { to: '/errors', label: 'Errors', icon: 'warning' },
       { to: '/observability', label: 'Observability', icon: 'telescope' },
       { to: '/audit', label: 'Audit log', icon: 'list' },
+      { to: '/refunds', label: 'Refunds', icon: 'revenue' },
+      { to: '/support-codes', label: 'Support codes', icon: 'list' },
+      { to: '/feature-flags', label: 'Feature flags', icon: 'gear' },
       { to: '/settings', label: 'Settings', icon: 'gear' },
     ],
   },
@@ -154,6 +160,9 @@ const pageTitles: Record<string, { title: string; sub: string }> = {
   '/errors': { title: 'Errors', sub: 'Recent failures across services' },
   '/observability': { title: 'Observability', sub: 'Traces, latency and service performance' },
   '/audit': { title: 'Audit log', sub: 'Administrative and system events' },
+  '/refunds': { title: 'Refunds', sub: 'Refund workflow on verified Paystack payments' },
+  '/support-codes': { title: 'Support codes', sub: 'Issue and revoke support codes' },
+  '/feature-flags': { title: 'Feature flags', sub: 'Toggle runtime feature flags' },
   '/reports': { title: 'Reports', sub: 'Period comparisons, cohorts and exports' },
   '/settings': { title: 'Settings', sub: 'Dashboard configuration and data sources' },
 }
@@ -563,6 +572,9 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
             <Route path="/emails" element={<EmailsPage />} />
             <Route path="/activity" element={<ActivityPage />} />
             <Route path="/feedback" element={<FeedbackPage />} />
+            <Route path="/refunds" element={<RefundsPage />} />
+            <Route path="/support-codes" element={<SupportCodesPage />} />
+            <Route path="/feature-flags" element={<FeatureFlagsPage />} />
             <Route path="/system" element={<SystemPage />} />
             <Route path="/rollback" element={<RollbackPage />} />
             <Route path="/errors" element={<ErrorsPage />} />

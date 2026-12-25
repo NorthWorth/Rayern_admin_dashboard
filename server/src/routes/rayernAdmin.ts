@@ -152,7 +152,7 @@ interface UpstreamResponse {
 
 /** Forwards an authenticated request to Rayern, re-login once on 401. */
 async function forwardToRayern(
-  method: 'GET' | 'POST' | 'PATCH',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT',
   path: string,
   body?: unknown,
 ): Promise<UpstreamResponse> {
@@ -488,6 +488,237 @@ router.post('/admin/campaigns/send', requireAuth, requireAdmin, requireReauth, a
       ).catch(() => undefined)
     }
     relay(res, upstream)
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+/* --------------------------- Admin controls (new) -------------------------- */
+
+/** Mongo ObjectId, exactly as Rayern validates it. */
+const ObjectId = z.string().regex(/^[0-9a-fA-F]{24}$/)
+
+const ReasonBody = z.object({ reason: z.string().trim().min(3).max(500) })
+
+const RefundCreateBody = z.object({
+  paymentId: ObjectId.optional(),
+  paymentReference: z.string().trim().min(1).max(160).optional(),
+  amountMinor: z.number().int().min(1).optional(),
+  reason: z.string().trim().max(500).optional(),
+  confirm: z.literal(true),
+  idempotencyKey: z.string().trim().min(8).max(128),
+}).strict().refine(
+  (d) => (d.paymentId != null) !== (d.paymentReference != null),
+  { message: 'Provide exactly one of paymentId or paymentReference.', path: ['paymentId'] },
+)
+
+const RefundListQuery = z.object({
+  paymentReference: z.string().trim().min(1).max(160).optional(),
+  status: z.enum(['pending', 'processing', 'processed', 'success', 'failed']).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+})
+
+const AuditQuery = z.object({
+  action: z.string().trim().min(1).max(120).optional(),
+  actorEmail: z.string().trim().toLowerCase().email().optional(),
+  targetType: z.string().trim().min(1).max(80).optional(),
+  targetId: z.string().trim().min(1).max(120).optional(),
+  from: z.string().trim().optional(),
+  to: z.string().trim().optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+})
+
+const FeatureFlagSetBody = z.object({
+  enabled: z.boolean(),
+  description: z.string().trim().max(500).optional(),
+  confirm: z.literal(true),
+}).strict()
+
+const SupportCodeIssueBody = z.object({
+  accountEmail: z.string().trim().toLowerCase().email(),
+  planId: z.enum(['pro', 'business', 'premium']),
+  monthlyAmountMinor: z.number().int().min(1).optional(),
+  intervalAmountMinor: z.number().int().min(1).optional(),
+  annualAmountMinor: z.number().int().min(1).optional(),
+  currency: z.string().trim().regex(/^[A-Za-z]{3}$/).optional(),
+  billingInterval: z.enum(['monthly', 'annual']).optional(),
+  maxWorkspaces: z.number().int().min(1),
+  maxTeamSeats: z.number().int().min(1),
+  entitlements: z.record(z.string(), z.union([z.boolean(), z.number()])).optional(),
+  additionalEntitlements: z.record(z.string(), z.union([z.boolean(), z.number()])).optional(),
+  maxRedemptions: z.number().int().min(1).optional(),
+  expiresAt: z.string().trim().min(1).nullable().optional(),
+  customPlanRequestId: ObjectId.optional(),
+}).strict().refine(
+  (d) => d.monthlyAmountMinor != null || d.intervalAmountMinor != null || d.annualAmountMinor != null,
+  { message: 'A custom price is required', path: ['monthlyAmountMinor'] },
+)
+
+/* --- User inspection (read-only) --- */
+router.get('/admin/users/:id/inspection', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = ObjectId.safeParse(req.params.id)
+    if (!id.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid user id' } })
+      return
+    }
+    relay(res, await forwardToRayern('GET', `/api/v1/admin/users/${id.data}/inspection`))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+/* --- Suspend / restore / password reset --- */
+router.post('/admin/users/:id/suspend', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = ObjectId.safeParse(req.params.id)
+    const body = ReasonBody.safeParse(req.body)
+    if (!id.success || !body.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Body must be { reason } (3-500 chars) and id a 24-char hex id' } })
+      return
+    }
+    relay(res, await forwardToRayern('POST', `/api/v1/admin/users/${id.data}/suspend`, body.data))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+router.post('/admin/users/:id/restore', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = ObjectId.safeParse(req.params.id)
+    const body = ReasonBody.safeParse(req.body)
+    if (!id.success || !body.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Body must be { reason } (3-500 chars) and id a 24-char hex id' } })
+      return
+    }
+    relay(res, await forwardToRayern('POST', `/api/v1/admin/users/${id.data}/restore`, body.data))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+router.post('/admin/users/:id/send-password-reset', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = ObjectId.safeParse(req.params.id)
+    if (!id.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid user id' } })
+      return
+    }
+    relay(res, await forwardToRayern('POST', `/api/v1/admin/users/${id.data}/send-password-reset`))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+/* --- Support codes --- */
+router.get('/admin/support-codes', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    relay(res, await forwardToRayern('GET', '/api/v1/admin/support-codes'))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+router.post('/admin/support-codes', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const parsed = SupportCodeIssueBody.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid support code issue payload' } })
+      return
+    }
+    relay(res, await forwardToRayern('POST', '/api/v1/admin/support-codes', parsed.data))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+router.post('/admin/support-codes/:id/deactivate', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = ObjectId.safeParse(req.params.id)
+    if (!id.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid support code id' } })
+      return
+    }
+    relay(res, await forwardToRayern('POST', `/api/v1/admin/support-codes/${id.data}/deactivate`))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+/* --- Refunds --- */
+router.get('/admin/refunds', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const parsed = RefundListQuery.safeParse(req.query)
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid refunds query' } })
+      return
+    }
+    const params = new URLSearchParams()
+    if (parsed.data.paymentReference !== undefined) params.set('paymentReference', parsed.data.paymentReference)
+    if (parsed.data.status !== undefined) params.set('status', parsed.data.status)
+    if (parsed.data.page !== undefined) params.set('page', String(parsed.data.page))
+    if (parsed.data.limit !== undefined) params.set('limit', String(parsed.data.limit))
+    const qs = params.toString()
+    relay(res, await forwardToRayern('GET', `/api/v1/admin/refunds${qs ? `?${qs}` : ''}`))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+router.post('/admin/refunds', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const parsed = RefundCreateBody.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid refund payload (confirm:true and idempotencyKey required)' } })
+      return
+    }
+    relay(res, await forwardToRayern('POST', '/api/v1/admin/refunds', parsed.data))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+/* --- Audit log --- */
+router.get('/admin/audit', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const parsed = AuditQuery.safeParse(req.query)
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid audit query' } })
+      return
+    }
+    const params = new URLSearchParams()
+    for (const key of ['action', 'actorEmail', 'targetType', 'targetId', 'from', 'to'] as const) {
+      const value = parsed.data[key]
+      if (value !== undefined) params.set(key, String(value))
+    }
+    if (parsed.data.page !== undefined) params.set('page', String(parsed.data.page))
+    if (parsed.data.limit !== undefined) params.set('limit', String(parsed.data.limit))
+    const qs = params.toString()
+    relay(res, await forwardToRayern('GET', `/api/v1/admin/audit${qs ? `?${qs}` : ''}`))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+/* --- Feature flags --- */
+router.get('/admin/feature-flags', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    relay(res, await forwardToRayern('GET', '/api/v1/admin/feature-flags'))
+  } catch (err) {
+    relayError(res, err)
+  }
+})
+
+router.put('/admin/feature-flags/:key', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const parsed = FeatureFlagSetBody.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Body must be { enabled, confirm:true, description? }' } })
+      return
+    }
+    relay(res, await forwardToRayern('PUT', `/api/v1/admin/feature-flags/${encodeURIComponent(req.params.key)}`, parsed.data))
   } catch (err) {
     relayError(res, err)
   }

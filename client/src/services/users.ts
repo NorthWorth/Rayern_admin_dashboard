@@ -31,6 +31,16 @@ function paginate<T>(items: T[], page = 1, pageSize = 25): Paged<T> {
  * Users domain service. Demo implementation below; real backend calls mirror
  * the same signatures so the UI never changes when the backend lands.
  */
+export interface UserInspection {
+  account: Record<string, unknown>
+  plan: Record<string, unknown>
+  subscriptionStatus: string
+  subscription: Record<string, unknown> | null
+  lastLoginAt: string | null
+  usage: Record<string, number>
+  generatedAt: string
+}
+
 export const usersService = {
   /**
    * The real account directory, read from Rayern's admin-users API through the
@@ -56,6 +66,43 @@ export const usersService = {
       return delay(paginate(filtered, filters.page, filters.pageSize))
     }
     return apiRequest<Paged<User>>(`/users${buildQuery({ ...filters })}`)
+  },
+
+  async inspect(id: string): Promise<UserInspection> {
+    if (USE_DEMO_DATA) {
+      return {
+        account: { id, email: 'demo@example.com', status: 'active' },
+        plan: { id: 'pro', isCustom: false },
+        subscriptionStatus: 'active',
+        subscription: null,
+        lastLoginAt: null,
+        usage: { workspacesOwned: 0, activeMembers: 0, clients: 0, projects: 0, tasks: 0, deliverables: 0, documents: 0, files: 0, meetings: 0, leads: 0 },
+        generatedAt: new Date().toISOString(),
+      }
+    }
+    const response = await apiRequest<{ success?: boolean; data?: { inspection: UserInspection } } | { inspection: UserInspection }>(`/api/v1/admin/users/${encodeURIComponent(id)}/inspection`)
+    const data = (response as { data?: { inspection: UserInspection } }).data ?? (response as { inspection: UserInspection })
+    return (data as unknown as { inspection?: UserInspection }).inspection ?? (data as unknown as UserInspection)
+  },
+
+  async suspend(id: string, reason: string): Promise<unknown> {
+    return apiRequest(`/api/v1/admin/users/${encodeURIComponent(id)}/suspend`, {
+      method: 'POST',
+      body: { reason },
+    })
+  },
+
+  async restore(id: string, reason: string): Promise<unknown> {
+    return apiRequest(`/api/v1/admin/users/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: { reason },
+    })
+  },
+
+  async sendPasswordReset(id: string): Promise<unknown> {
+    return apiRequest(`/api/v1/admin/users/${encodeURIComponent(id)}/send-password-reset`, {
+      method: 'POST',
+    })
   },
 
   stats(): Promise<UserStats> {
