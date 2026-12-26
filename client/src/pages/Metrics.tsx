@@ -78,7 +78,7 @@ export function MetricsPage() {
             {q.loading ? (
               <LoadingBlock rows={6} />
             ) : q.error ? (
-              <ErrorState message={q.error} onRetry={q.refetch} />
+              <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
             ) : q.data && registrationsTrend.length > 0 ? (
               <TrendLineChart
                 data={registrationsTrend.map((d) => ({ time: d.date, count: d.count }))}
@@ -101,7 +101,7 @@ export function MetricsPage() {
             {q.loading ? (
               <LoadingBlock rows={3} />
             ) : q.error ? (
-              <ErrorState message={q.error} onRetry={q.refetch} />
+              <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
             ) : q.data ? (
               <>
                 <VerificationBar
@@ -128,7 +128,7 @@ export function MetricsPage() {
           {q.loading ? (
             <LoadingBlock rows={4} />
           ) : q.error ? (
-            <ErrorState message={q.error} onRetry={q.refetch} />
+            <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
           ) : q.data && planBreakdown.length > 0 ? (
             <VolumeBarChart
               data={planBreakdown.map((p) => ({ plan: titleCase(p.plan), count: p.count }))}

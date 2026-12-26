@@ -31,7 +31,7 @@ import { Field, Input } from './components/ui/Input'
 import { ToastProvider } from './components/ui/Toast'
 import { RefreshControl } from './components/RefreshControl'
 import { RefreshProvider } from './hooks/usePageRefresh'
-import { AUTH_EVENT, DEMO_MODE, HttpError, logout, me, reauth, session, setReauthHandler } from './lib/api'
+import { AUTH_EVENT, DEMO_MODE, HttpError, errorMessage, logout, me, reauth, session, setReauthHandler } from './lib/api'
 import { clsx } from './lib/utils'
 
 interface NavItem {
@@ -270,7 +270,7 @@ function ReauthGate() {
       finish(true)
     } catch (err) {
       setBusy(false)
-      setError(err instanceof Error ? err.message : 'Password confirmation failed')
+      setError(errorMessage(err, 'Password confirmation failed. Try again.'))
     }
   }
 

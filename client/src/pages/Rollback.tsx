@@ -110,7 +110,7 @@ export function RollbackPage() {
         </Card>
       ) : q.error && !data ? (
         <Card>
-          <ErrorState message={q.error} onRetry={q.refetch} />
+          <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
         </Card>
       ) : data ? (
         <>

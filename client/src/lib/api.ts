@@ -39,14 +39,100 @@ export class HttpError extends Error {
   status?: number
   code?: string
   retryAfterSec?: number
+  /** One short line telling the operator what to do next. */
+  nextStep?: string
 
-  constructor(message: string, status?: number, details: { code?: string; retryAfterSec?: number } = {}) {
+  constructor(
+    message: string,
+    status?: number,
+    details: { code?: string; retryAfterSec?: number; nextStep?: string } = {},
+  ) {
     super(message)
     this.name = 'HttpError'
     this.status = status
     this.code = details.code
     this.retryAfterSec = details.retryAfterSec
+    this.nextStep = details.nextStep
   }
+}
+
+/** Message when the request could not reach the dashboard server at all. */
+export const NETWORK_ERROR_MESSAGE =
+  'Cannot reach the dashboard server. Check your internet connection, then try again.'
+
+/** Message when the request was cancelled before it finished. */
+export const ABORTED_ERROR_MESSAGE = 'The request was cancelled before it finished.'
+
+/**
+ * Status-based text used when an error response carries no usable server
+ * message. Every branch names a next step so the page is never a dead end.
+ */
+export function fallbackHttpMessage(status: number, retryAfterSec?: number): string {
+  if (status === 401) return 'Your session has ended. Sign in again to continue.'
+  if (status === 403) return 'You do not have permission for this action.'
+  if (status === 404) return 'The dashboard server does not have this page. Check that the backend is up to date.'
+  if (status === 429) {
+    return retryAfterSec !== undefined
+      ? `Too many requests. Wait ${retryAfterSec} seconds, then try again.`
+      : 'Too many requests. Wait a minute, then try again.'
+  }
+  if (status === 500 || status === 502 || status === 503 || status === 504) {
+    return 'The dashboard server is not responding. It may be restarting. Wait a minute and try again.'
+  }
+  return `The dashboard server returned an error (HTTP ${status}). Wait a moment and try again.`
+}
+
+/** One-line next step that matches the failure status. */
+export function nextStepFor(status?: number, code?: string): string {
+  if (status === 401) return 'Sign in again, then try the page again.'
+  if (status === 403) {
+    return code === 'REAUTH_REQUIRED'
+      ? 'Confirm your password again, then try again.'
+      : 'Ask an administrator for access, or sign in with an admin account.'
+  }
+  if (status === 404) return 'Check that the Render backend is deployed from the latest main branch.'
+  if (status === 429) return 'Wait for the shown time, then select Try again.'
+  if (status === 500 || status === 502 || status === 503 || status === 504) {
+    return 'Wait a minute, then select Try again. If it keeps failing, check the Render backend logs.'
+  }
+  if (status === undefined) return 'Check your internet connection, then select Try again.'
+  return 'Select Try again. If the problem continues, contact the dashboard owner.'
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  return err instanceof Error && err.name === 'AbortError'
+}
+
+/** Turns a rejected fetch into a descriptive HttpError. */
+function networkError(err: unknown, signal?: AbortSignal): HttpError {
+  if (isAbortError(err, signal)) {
+    return new HttpError(ABORTED_ERROR_MESSAGE, undefined, {
+      code: 'REQUEST_ABORTED',
+      nextStep: 'Select Try again to send the request again.',
+    })
+  }
+  return new HttpError(NETWORK_ERROR_MESSAGE, undefined, {
+    code: 'NETWORK_ERROR',
+    nextStep: 'Check your internet connection, then select Try again.',
+  })
+}
+
+/** Human text for a caught error, with the same wording for fetch failures. */
+export function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof HttpError) return err.message
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') return ABORTED_ERROR_MESSAGE
+    const raw = err.message?.trim()
+    if (
+      raw &&
+      !/^(Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.|fetch failed)$/i.test(raw)
+    ) {
+      return raw
+    }
+  }
+  if (err instanceof Error && err.message) return NETWORK_ERROR_MESSAGE
+  return fallback
 }
 
 /**
@@ -125,23 +211,36 @@ export function setReauthHandler(handler: ReauthHandler | null): void {
 
 /** POST /auth/reauth — confirm the operator's password for sensitive actions. */
 export async function reauth(password: string): Promise<void> {
-  if (!API_BASE_URL) throw new HttpError('Dashboard API is not configured.', undefined)
-  const res = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/reauth`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-    credentials: 'include',
-  })
+  if (!API_BASE_URL) {
+    throw new HttpError('Dashboard API is not configured (VITE_ADMIN_API_URL is not set).', undefined, {
+      nextStep: 'Set VITE_ADMIN_API_URL for this frontend build, then sign in again.',
+    })
+  }
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/reauth`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+      credentials: 'include',
+    })
+  } catch (err) {
+    throw networkError(err)
+  }
   if (!res.ok) {
-    let message = `Password confirmation failed (${res.status})`
+    let message: string | undefined
     try {
       const payload = (await res.json()) as { error?: string | { message?: string } }
-      if (typeof payload.error === 'string') message = payload.error
-      else if (payload.error && typeof payload.error.message === 'string') message = payload.error.message
+      if (typeof payload.error === 'string' && payload.error) message = payload.error
+      else if (payload.error && typeof payload.error === 'object' && typeof payload.error.message === 'string' && payload.error.message) {
+        message = payload.error.message
+      }
     } catch {
       // keep default
     }
-    throw new HttpError(message, res.status)
+    throw new HttpError(message ?? fallbackHttpMessage(res.status), res.status, {
+      nextStep: nextStepFor(res.status),
+    })
   }
 }
 
@@ -160,7 +259,9 @@ const inflightGet = new Map<string, Promise<unknown>>()
  */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   if (!API_BASE_URL) {
-    throw new HttpError('Dashboard API is not configured (VITE_ADMIN_API_URL is not set).', undefined)
+    throw new HttpError('Dashboard API is not configured (VITE_ADMIN_API_URL is not set).', undefined, {
+      nextStep: 'Set VITE_ADMIN_API_URL for this frontend build, then reload the page.',
+    })
   }
 
   const method = options.method ?? 'GET'
@@ -221,21 +322,27 @@ async function executeRequest<T>(
   options: RequestOptions,
 ): Promise<T> {
   const correlationId = options.headers?.['x-correlation-id'] ?? nextCorrelationId()
-  const res = await fetch(url, {
-    method,
-    headers: {
-      Accept: 'application/json',
-      'x-correlation-id': correlationId,
-      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers ?? {}),
-    },
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    signal: options.signal,
-    credentials: 'include',
-  })
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        'x-correlation-id': correlationId,
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers ?? {}),
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: options.signal,
+      credentials: 'include',
+    })
+  } catch (err) {
+    throw networkError(err, options.signal)
+  }
 
   if (!res.ok) {
-    let message = `Request failed with status ${res.status}`
+    const retryAfterSec = parseRetryAfter(res)
+    let message: string | undefined
     let code: string | undefined
     try {
       const payload = (await res.json()) as {
@@ -247,7 +354,7 @@ async function executeRequest<T>(
         message = payload.message
       } else if (typeof payload.error === 'string' && payload.error) {
         message = payload.error
-      } else if (payload.error && typeof payload.error === 'object' && typeof payload.error.message === 'string') {
+      } else if (payload.error && typeof payload.error === 'object' && typeof payload.error.message === 'string' && payload.error.message) {
         // Rayern/dashboard error envelope: { success: false, error: { code, message } }
         message = payload.error.message
       }
@@ -259,7 +366,6 @@ async function executeRequest<T>(
     } catch {
       // keep default message
     }
-    const retryAfterSec = parseRetryAfter(res)
     // Only the dashboard's OWN session guard may end the session: it answers
     // 401 with code UNAUTHENTICATED. A 401 from anywhere else (a proxied
     // upstream, a Rayern service-account failure) is a failed request, not an
@@ -268,9 +374,10 @@ async function executeRequest<T>(
     if (res.status === 401 && code === 'UNAUTHENTICATED') {
       window.dispatchEvent(new Event(AUTH_EVENT))
     }
-    throw new HttpError(message, res.status, {
+    throw new HttpError(message ?? fallbackHttpMessage(res.status, retryAfterSec ?? undefined), res.status, {
       code,
       retryAfterSec: retryAfterSec ?? undefined,
+      nextStep: nextStepFor(res.status, code),
     })
   }
 
@@ -294,25 +401,44 @@ export async function me(signal?: AbortSignal): Promise<AdminOperator> {
 /** POST /auth/login against the dashboard backend (sets the session cookie). */
 export async function login(email: string, password: string, totp?: string): Promise<LoginResponse> {
   if (!API_BASE_URL) {
-    throw new HttpError('Dashboard API is not configured (VITE_ADMIN_API_URL is not set).', undefined)
+    throw new HttpError('Dashboard API is not configured (VITE_ADMIN_API_URL is not set).', undefined, {
+      nextStep: 'Set VITE_ADMIN_API_URL for this frontend build, then reload the page.',
+    })
   }
-  const res = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/login`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, ...(totp ? { totp } : {}) }),
-    credentials: 'include',
-  })
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE_URL.replace(/\/$/, '')}/auth/login`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, ...(totp ? { totp } : {}) }),
+      credentials: 'include',
+    })
+  } catch (err) {
+    throw networkError(err)
+  }
   if (!res.ok) {
-    let message = `Login failed (${res.status})`
+    const retryAfterSec = parseRetryAfter(res)
+    let message: string | undefined
     let code: string | undefined
     try {
-      const payload = (await res.json()) as { error?: string; code?: string }
-      message = payload.error ?? message
-      code = payload.code
+      const payload = (await res.json()) as { error?: string | { code?: string; message?: string }; code?: string }
+      if (typeof payload.error === 'string' && payload.error) message = payload.error
+      else if (payload.error && typeof payload.error === 'object' && typeof payload.error.message === 'string' && payload.error.message) {
+        message = payload.error.message
+      }
+      code = typeof payload.code === 'string' ? payload.code : payload.error && typeof payload.error === 'object' ? payload.error.code : undefined
     } catch {
       // keep default
     }
-    throw new HttpError(message, res.status, { code })
+    const fallback =
+      res.status === 401
+        ? 'Email or password is not correct. Check both and try again.'
+        : fallbackHttpMessage(res.status, retryAfterSec ?? undefined)
+    throw new HttpError(message ?? fallback, res.status, {
+      code,
+      retryAfterSec: retryAfterSec ?? undefined,
+      nextStep: nextStepFor(res.status, code),
+    })
   }
   const body = (await res.json()) as LoginResponse
   if (body.operator) session.setOperator(body.operator)

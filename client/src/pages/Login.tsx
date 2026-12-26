@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Button } from '../components/ui/Button'
 import { Field, Input } from '../components/ui/Input'
-import { login } from '../lib/api'
+import { errorMessage, login } from '../lib/api'
 
 /**
  * Admin login against the dedicated dashboard backend.
@@ -33,7 +33,7 @@ export function LoginPage({ onSuccess, expired = false }: { onSuccess: () => voi
       }
       onSuccess()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed')
+      setError(errorMessage(err, 'Login failed. Check your details and try again.'))
     } finally {
       setSubmitting(false)
     }

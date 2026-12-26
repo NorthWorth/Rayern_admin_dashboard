@@ -183,7 +183,7 @@ export function FunnelsPage() {
           {usersQ.loading ? (
             <LoadingBlock rows={4} />
           ) : usersQ.error ? (
-            <ErrorState message={usersQ.error} onRetry={usersQ.refetch} />
+            <ErrorState message={usersQ.error} errorInfo={usersQ.errorInfo} onRetry={usersQ.refetch} />
           ) : (
             <ol className="space-y-3">
               {stages.map((stage, i) => {

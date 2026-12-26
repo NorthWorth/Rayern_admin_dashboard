@@ -87,7 +87,7 @@ export function EmailsPage() {
             {statsQ.loading ? (
               <LoadingBlock rows={6} />
             ) : statsQ.error ? (
-              <ErrorState message={statsQ.error} onRetry={statsQ.refetch} />
+              <ErrorState message={statsQ.error} errorInfo={statsQ.errorInfo} onRetry={statsQ.refetch} />
             ) : statsQ.data ? (
               <VolumeBarChart
                 data={statsQ.data.daily.map((d) => ({ date: d.date.slice(5), sent: d.sent, failed: d.failed }))}
@@ -107,7 +107,7 @@ export function EmailsPage() {
             {statsQ.loading ? (
               <LoadingBlock rows={4} />
             ) : statsQ.error ? (
-              <ErrorState message={statsQ.error} onRetry={statsQ.refetch} />
+              <ErrorState message={statsQ.error} errorInfo={statsQ.errorInfo} onRetry={statsQ.refetch} />
             ) : statsQ.data ? (
               <VolumeBarChart
                 data={statsQ.data.byType.map((t) => ({ type: TYPE_LABELS[t.type], count: t.count }))}
@@ -147,7 +147,7 @@ export function EmailsPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={8} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : emails.length === 0 ? (
           <EmptyState title="No emails yet" description="Emails sent through the dashboard backend will appear here." />
         ) : (

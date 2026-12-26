@@ -42,7 +42,8 @@ export function buildCorsOptions(origins: string[]): CorsOptions {
     // CORS must be enabled and paired with the explicit origin allow-list.
     credentials: true,
     // Only what the dashboard API actually uses (see client/src/lib/api.ts).
-    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+    // PUT is used by the Feature flags toggle (`PUT /api/v1/admin/feature-flags/:key`).
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     allowedHeaders: CORS_ALLOWED_HEADERS,
     // Make the rate-limiter's Retry-After readable from the browser so the
     // dashboard can show when a 429'd request may be retried (cross-origin

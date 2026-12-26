@@ -7,6 +7,7 @@ import { EmptyState, ErrorState, LoadingBlock } from '../components/ui/states'
 import { useQuery } from '../hooks/useQuery'
 import { usePageRefresh } from '../hooks/usePageRefresh'
 import { featureFlagsService, type FeatureFlagRecord } from '../services/featureFlags'
+import { errorMessage } from '../lib/api'
 
 export function FeatureFlagsPage() {
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -23,7 +24,7 @@ export function FeatureFlagsPage() {
       await featureFlagsService.set(flag.key, { enabled: !flag.enabled, confirm: true, description: flag.description })
       await listQ.refetch()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Update failed')
+      setError(errorMessage(e, 'The feature flag could not be updated.'))
     } finally {
       setBusyKey(null)
     }
@@ -38,7 +39,7 @@ export function FeatureFlagsPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={6} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : flags.length === 0 ? (
           <EmptyState title="No flags" description="No feature flags." />
         ) : (

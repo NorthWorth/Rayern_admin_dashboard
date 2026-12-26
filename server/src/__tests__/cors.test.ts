@@ -65,8 +65,25 @@ describe('CORS policy', () => {
     const methods = res.headers.get('access-control-allow-methods') ?? ''
     expect(methods).toContain('GET')
     expect(methods).toContain('POST')
+    expect(methods).toContain('PUT')
     expect(methods).toContain('PATCH')
     expect(methods).toContain('DELETE')
+  })
+
+  it('allows the PUT preflight used by the Feature flags toggle', async () => {
+    const res = await fetch(`${baseUrl}/api/v1/admin/feature-flags/some_key`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: PRODUCTION_ORIGIN,
+        'Access-Control-Request-Method': 'PUT',
+        'Access-Control-Request-Headers': 'content-type,x-correlation-id',
+      },
+    })
+
+    expect(res.status).toBe(204)
+    expect(res.headers.get('access-control-allow-origin')).toBe(PRODUCTION_ORIGIN)
+    const methods = res.headers.get('access-control-allow-methods') ?? ''
+    expect(methods).toContain('PUT')
   })
 
   it('keeps credentials enabled without echoing a wildcard origin', async () => {

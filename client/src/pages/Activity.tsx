@@ -111,7 +111,7 @@ export function ActivityPage() {
         {q.loading ? (
           <CardBody><LoadingBlock rows={6} /></CardBody>
         ) : q.error ? (
-          <ErrorState message={q.error} onRetry={q.refetch} />
+          <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
         ) : byDay.length === 0 ? (
           <EmptyState title="No events match" description="Adjust the search or actor filter." />
         ) : (

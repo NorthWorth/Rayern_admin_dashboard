@@ -9,6 +9,7 @@ import { useQuery } from '../hooks/useQuery'
 import { usePageRefresh } from '../hooks/usePageRefresh'
 import { formatDateTime } from '../lib/utils'
 import { supportCodesService, type SupportCodeRecord } from '../services/supportCodes'
+import { errorMessage } from '../lib/api'
 
 export function SupportCodesPage() {
   const [busy, setBusy] = useState(false)
@@ -41,7 +42,7 @@ export function SupportCodesPage() {
       })
       await listQ.refetch()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Issue failed')
+      setError(errorMessage(e, 'The support code could not be issued.'))
     } finally {
       setBusy(false)
     }
@@ -54,7 +55,7 @@ export function SupportCodesPage() {
       await supportCodesService.revoke(id)
       await listQ.refetch()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Revoke failed')
+      setError(errorMessage(e, 'The support code could not be revoked.'))
     } finally {
       setBusy(false)
     }
@@ -97,7 +98,7 @@ export function SupportCodesPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={6} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : codes.length === 0 ? (
           <EmptyState title="No codes" description="No support codes." />
         ) : (

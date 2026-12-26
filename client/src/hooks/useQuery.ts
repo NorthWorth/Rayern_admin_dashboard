@@ -11,6 +11,8 @@ export interface QueryError {
   code?: string
   /** Seconds until a retry may be appropriate (from Retry-After, when present). */
   retryAfterSec?: number
+  /** One short line telling the operator what to do next. */
+  nextStep?: string
 }
 
 export interface QueryState<T> {
@@ -29,6 +31,7 @@ function toQueryError(err: unknown): QueryError {
       status: err.status,
       code: err.code,
       retryAfterSec: err.retryAfterSec,
+      nextStep: err.nextStep,
     }
   }
   return { message: err instanceof Error ? err.message : 'Something went wrong' }

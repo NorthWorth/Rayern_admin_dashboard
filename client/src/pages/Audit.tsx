@@ -93,7 +93,7 @@ export function AuditPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={8} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : events.length === 0 ? (
           <EmptyState title="No audit events" description="Adjust the search, actor or date filters." />
         ) : (

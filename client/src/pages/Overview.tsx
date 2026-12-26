@@ -292,7 +292,7 @@ export function OverviewPage() {
           {metricsQ.loading ? (
             <LoadingBlock rows={4} />
           ) : metricsQ.error ? (
-            <ErrorState message={metricsQ.error} onRetry={metricsQ.refetch} />
+            <ErrorState message={metricsQ.error} errorInfo={metricsQ.errorInfo} onRetry={metricsQ.refetch} />
           ) : series.length === 0 ? (
             <p className="py-6 text-center text-sm text-ink-500">No registration data has been synchronized yet.</p>
           ) : (
@@ -525,7 +525,7 @@ export function OverviewPage() {
           {recentUsersQ.loading ? (
             <LoadingBlock rows={3} />
           ) : recentUsersQ.error ? (
-            <ErrorState message={recentUsersQ.error} onRetry={recentUsersQ.refetch} />
+            <ErrorState message={recentUsersQ.error} errorInfo={recentUsersQ.errorInfo} onRetry={recentUsersQ.refetch} />
           ) : (recentUsersQ.data?.items ?? []).length === 0 ? (
             <p className="py-4 text-center text-sm text-ink-500">No accounts recorded yet.</p>
           ) : (
@@ -569,7 +569,7 @@ export function OverviewPage() {
           {systemQ.loading ? (
             <LoadingBlock rows={3} />
           ) : systemQ.error ? (
-            <ErrorState message={systemQ.error} onRetry={systemQ.refetch} />
+            <ErrorState message={systemQ.error} errorInfo={systemQ.errorInfo} onRetry={systemQ.refetch} />
           ) : systemQ.data ? (
             <>
               <div className="flex items-center justify-between gap-3 text-sm">

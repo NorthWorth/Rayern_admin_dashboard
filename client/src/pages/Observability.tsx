@@ -72,7 +72,7 @@ export function ObservabilityPage() {
         {q.loading ? (
           <CardBody><LoadingBlock rows={5} /></CardBody>
         ) : q.error ? (
-          <ErrorState message={q.error} onRetry={q.refetch} />
+          <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
         ) : q.data ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -109,7 +109,7 @@ export function ObservabilityPage() {
         <Card>
           <CardHeader title="Error rate trend (24h)" subtitle="Hourly error percentage across services" />
           <CardBody>
-            {q.loading ? <LoadingBlock rows={5} /> : q.error ? <ErrorState message={q.error} onRetry={q.refetch} /> : q.data ? <TrendLineChart data={q.data.errorRateTrend} dataKey="errorRatePct" name="Error rate" color="#d64545" /> : null}
+            {q.loading ? <LoadingBlock rows={5} /> : q.error ? <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} /> : q.data ? <TrendLineChart data={q.data.errorRateTrend} dataKey="errorRatePct" name="Error rate" color="#d64545" /> : null}
           </CardBody>
         </Card>
 
@@ -118,7 +118,7 @@ export function ObservabilityPage() {
           {q.loading ? (
             <CardBody><LoadingBlock rows={5} /></CardBody>
           ) : q.error ? (
-            <ErrorState message={q.error} onRetry={q.refetch} />
+            <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
           ) : q.data ? (
             <ul className="divide-y divide-ink-100">
               {q.data.slowOperations.map((op) => (
@@ -155,7 +155,7 @@ export function ObservabilityPage() {
             <LoadingBlock rows={5} />
           </CardBody>
         ) : instQ.error ? (
-          <ErrorState message={instQ.error} onRetry={instQ.refetch} />
+          <ErrorState message={instQ.error} errorInfo={instQ.errorInfo} onRetry={instQ.refetch} />
         ) : endpointHealth === null || !endpointHealth.available ? (
           <CardBody>
             <UnavailablePanel title="Endpoint health" reason={endpointReason} required="Rayern’s `endpointHealth` metrics block with OTEL_ENABLED set and enough samples." />
@@ -262,7 +262,7 @@ export function ObservabilityPage() {
             <LoadingBlock rows={6} />
           </CardBody>
         ) : logsQ.error ? (
-          <ErrorState message={logsQ.error} onRetry={logsQ.refetch} />
+          <ErrorState message={logsQ.error} errorInfo={logsQ.errorInfo} onRetry={logsQ.refetch} />
         ) : (logsQ.data?.entries.length ?? 0) === 0 ? (
           <CardBody>
             <EmptyState
@@ -357,7 +357,7 @@ export function ObservabilityPage() {
         {q.loading ? (
           <CardBody><LoadingBlock rows={8} /></CardBody>
         ) : q.error ? (
-          <ErrorState message={q.error} onRetry={q.refetch} />
+          <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
         ) : visibleTraces.length === 0 ? (
           <EmptyState title="No traces" description="Telemetry will appear once the dashboard backend reports traces." />
         ) : (

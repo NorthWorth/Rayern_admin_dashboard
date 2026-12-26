@@ -95,7 +95,7 @@ export function FeedbackPage() {
       />
 
       {summaryQ.error ? (
-        <ErrorState message={summaryQ.error} onRetry={summaryQ.refetch} />
+        <ErrorState message={summaryQ.error} errorInfo={summaryQ.errorInfo} onRetry={summaryQ.refetch} />
       ) : (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <KpiCard label="Total" value={summary ? formatNumber(summary.total) : '—'} />
@@ -147,7 +147,7 @@ export function FeedbackPage() {
             <LoadingBlock rows={8} />
           </CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : items.length === 0 ? (
           <EmptyState
             title="No feedback in this view"

@@ -91,6 +91,108 @@ describe('apiRequest session handling', () => {
     expect(events).toEqual([])
   })
 
+  test('a rejected fetch becomes an actionable HttpError without ending the session', async () => {
+    const api = await loadApi()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+
+    const events: string[] = []
+    const listener = () => events.push('expired')
+    window.addEventListener(api.AUTH_EVENT, listener)
+
+    try {
+      const err = await api.apiRequest('/api/v1/admin/feature-flags').catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(api.HttpError)
+      expect(err).toMatchObject({ code: 'NETWORK_ERROR', status: undefined })
+      expect((err as Error).message).toContain('Cannot reach the dashboard server')
+      expect((err as { nextStep?: string }).nextStep).toBeTruthy()
+      expect((err as Error).message).not.toBe('Failed to fetch')
+    } finally {
+      window.removeEventListener(api.AUTH_EVENT, listener)
+    }
+    expect(events).toEqual([])
+  })
+
+  test('an aborted request is reported as cancelled', async () => {
+    const api = await loadApi()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      }),
+    )
+
+    const controller = new AbortController()
+    controller.abort()
+    const err = await api.apiRequest('/platform-metrics/overview', { signal: controller.signal }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(api.HttpError)
+    expect(err).toMatchObject({ code: 'REQUEST_ABORTED' })
+    expect((err as Error).message).toContain('cancelled')
+  })
+
+  test('non-JSON error responses get status-based text with a next step', async () => {
+    const api = await loadApi()
+    const cases: Array<{ status: number; headers?: Record<string, string>; message: RegExp }> = [
+      { status: 401, message: /Your session has ended\. Sign in again to continue\./ },
+      { status: 403, message: /You do not have permission for this action\./ },
+      { status: 404, message: /does not have this page\. Check that the backend is up to date\./ },
+      { status: 503, message: /dashboard server is not responding\. It may be restarting\./ },
+      { status: 429, headers: { 'Retry-After': '7' }, message: /Wait 7 seconds, then try again\./ },
+    ]
+    for (const c of cases) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('not json', { status: c.status, headers: c.headers ?? {} })),
+      )
+      const err = await api.apiRequest(`/path-${c.status}`).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(api.HttpError)
+      expect((err as Error).message).toMatch(c.message)
+      expect((err as { nextStep?: string }).nextStep).toBeTruthy()
+      if (c.status === 429) expect((err as { retryAfterSec?: number }).retryAfterSec).toBe(7)
+    }
+  })
+
+  test('keeps a server-provided error message and still adds a next step', async () => {
+    const api = await loadApi()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(503, {
+          success: false,
+          error: {
+            code: 'RAYERN_ADMIN_API_UNAVAILABLE',
+            message: 'Rayern admin API is not configured (set RAYERN_API_BASE_URL, RAYERN_ADMIN_EMAIL and RAYERN_ADMIN_PASSWORD)',
+          },
+        }),
+      ),
+    )
+
+    const err = await api.apiRequest('/api/v1/admin/feature-flags').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(api.HttpError)
+    expect((err as Error).message).toContain('Rayern admin API is not configured')
+    expect(err).toMatchObject({ status: 503, code: 'RAYERN_ADMIN_API_UNAVAILABLE' })
+    expect((err as { nextStep?: string }).nextStep).toBeTruthy()
+  })
+
+  test('login reports an unreachable server with the shared wording', async () => {
+    const api = await loadApi()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+
+    const err = await api.login('ops@rayern.test', 'secret').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(api.HttpError)
+    expect((err as Error).message).toContain('Cannot reach the dashboard server')
+    expect(err).toMatchObject({ code: 'NETWORK_ERROR' })
+  })
+
   test('GET /auth/me reports the operator the session belongs to', async () => {
     const api = await loadApi()
     vi.stubGlobal(

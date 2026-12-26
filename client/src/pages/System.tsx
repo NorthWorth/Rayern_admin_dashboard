@@ -103,7 +103,7 @@ export function SystemPage() {
             {q.loading ? (
               <LoadingBlock rows={6} />
             ) : q.error ? (
-              <ErrorState message={q.error} onRetry={q.refetch} />
+              <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
             ) : q.data ? (
               <VolumeBarChart
                 data={q.data.requestVolume.map((p) => ({ time: `${new Date(p.time).getHours()}:00`, count: p.count, errors: p.errors }))}
@@ -150,7 +150,7 @@ export function SystemPage() {
         {q.loading ? (
           <CardBody><LoadingBlock rows={7} /></CardBody>
         ) : q.error ? (
-          <ErrorState message={q.error} onRetry={q.refetch} />
+          <ErrorState message={q.error} errorInfo={q.errorInfo} onRetry={q.refetch} />
         ) : q.data ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

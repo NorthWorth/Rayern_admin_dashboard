@@ -43,7 +43,7 @@ export function UsersPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={8} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : users.length === 0 ? (
           <EmptyState title="No users" description="No Rayern accounts returned." />
         ) : (

@@ -163,7 +163,7 @@ export function ReportsPage() {
           {metricsQ.loading ? (
             <LoadingBlock rows={4} />
           ) : metricsQ.error ? (
-            <ErrorState message={metricsQ.error} onRetry={metricsQ.refetch} />
+            <ErrorState message={metricsQ.error} errorInfo={metricsQ.errorInfo} onRetry={metricsQ.refetch} />
           ) : (
             <DataTable columns={columns} rows={rows} getRowKey={(r) => r.metric} />
           )}

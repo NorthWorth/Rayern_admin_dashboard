@@ -133,7 +133,7 @@ export function AcquisitionPage() {
           {metricsQ.loading ? (
             <LoadingBlock rows={5} />
           ) : metricsQ.error ? (
-            <ErrorState message={metricsQ.error} onRetry={metricsQ.refetch} />
+            <ErrorState message={metricsQ.error} errorInfo={metricsQ.errorInfo} onRetry={metricsQ.refetch} />
           ) : grouped.length === 0 ? (
             <EmptyState title="No registration data" description="No registrations have been synchronized for this period." />
           ) : grouping === 'daily' ? (
@@ -175,7 +175,7 @@ export function AcquisitionPage() {
           {instQ.loading ? (
             <LoadingBlock rows={4} />
           ) : instQ.error ? (
-            <ErrorState message={instQ.error} onRetry={instQ.refetch} />
+            <ErrorState message={instQ.error} errorInfo={instQ.errorInfo} onRetry={instQ.refetch} />
           ) : funnel === null ? (
             <UnavailablePanel
               title="Acquisition funnel"

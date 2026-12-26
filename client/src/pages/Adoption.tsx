@@ -86,7 +86,7 @@ export function AdoptionPage() {
           {instQ.loading ? (
             <LoadingBlock rows={5} />
           ) : instQ.error ? (
-            <ErrorState message={instQ.error} onRetry={instQ.refetch} />
+            <ErrorState message={instQ.error} errorInfo={instQ.errorInfo} onRetry={instQ.refetch} />
           ) : adoption === null || !adoption.available || adoption.modules.length === 0 ? (
             <UnavailablePanel
               title="Module records"

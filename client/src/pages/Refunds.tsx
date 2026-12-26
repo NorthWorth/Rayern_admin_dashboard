@@ -9,6 +9,7 @@ import { useQuery } from '../hooks/useQuery'
 import { usePageRefresh } from '../hooks/usePageRefresh'
 import { formatDateTime } from '../lib/utils'
 import { refundsService, type RefundRecord } from '../services/refunds'
+import { errorMessage } from '../lib/api'
 
 const PAGE_SIZE = 25
 
@@ -50,7 +51,7 @@ export function RefundsPage() {
       setConfirm(false)
       await listQ.refetch()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Refund failed')
+      setError(errorMessage(e, 'The refund could not be created.'))
     } finally {
       setBusy(false)
     }
@@ -87,7 +88,7 @@ export function RefundsPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={6} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : refunds.length === 0 ? (
           <EmptyState title="No refunds" description="No refunds match." />
         ) : (

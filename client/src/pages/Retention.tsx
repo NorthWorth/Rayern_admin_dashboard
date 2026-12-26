@@ -346,7 +346,7 @@ export function RetentionPage() {
             {metricsQ.loading ? (
               <LoadingBlock rows={5} />
             ) : metricsQ.error ? (
-              <ErrorState message={metricsQ.error} onRetry={metricsQ.refetch} />
+              <ErrorState message={metricsQ.error} errorInfo={metricsQ.errorInfo} onRetry={metricsQ.refetch} />
             ) : monthly.length === 0 ? (
               <EmptyState title="No cohort data" description="Registration data has not been synchronized." />
             ) : (

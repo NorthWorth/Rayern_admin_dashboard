@@ -89,7 +89,7 @@ export function ErrorsPage() {
             <LoadingBlock rows={4} />
           </CardBody>
         ) : instQ.error ? (
-          <ErrorState message={instQ.error} onRetry={instQ.refetch} />
+          <ErrorState message={instQ.error} errorInfo={instQ.errorInfo} onRetry={instQ.refetch} />
         ) : clientErrors === null ? (
           <CardBody>
             <UnavailablePanel
@@ -248,7 +248,7 @@ export function ErrorsPage() {
         {listQ.loading ? (
           <CardBody><LoadingBlock rows={8} /></CardBody>
         ) : listQ.error ? (
-          <ErrorState message={listQ.error} onRetry={listQ.refetch} />
+          <ErrorState message={listQ.error} errorInfo={listQ.errorInfo} onRetry={listQ.refetch} />
         ) : errors.length === 0 ? (
           <EmptyState title="No errors match" description="Adjust the search or severity filter." />
         ) : (
