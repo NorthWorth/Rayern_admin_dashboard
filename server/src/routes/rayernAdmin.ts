@@ -73,6 +73,26 @@ function extractLoginToken(payload: unknown): string | null {
   return null
 }
 
+/**
+ * Reads a short, safe error identifier from a Rayern error response (its
+ * `error.code` or `error.message` string) for diagnostics. It only reads the
+ * parsed upstream error payload — never the request body or credentials — and
+ * caps the length so an unexpected body cannot flood a message or a log.
+ */
+function upstreamErrorDetail(payload: unknown): string {
+  if (typeof payload !== 'object' || payload === null) return ''
+  const err = (payload as Record<string, unknown>).error
+  let raw = ''
+  if (typeof err === 'string') {
+    raw = err
+  } else if (typeof err === 'object' && err !== null) {
+    const obj = err as Record<string, unknown>
+    if (typeof obj.code === 'string' && obj.code.trim()) raw = obj.code
+    else if (typeof obj.message === 'string') raw = obj.message
+  }
+  return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80)
+}
+
 /** Rayern access tokens live ~15 minutes; refresh a little before expiry. */
 const SESSION_TTL_MS = 10 * 60_000
 
@@ -125,10 +145,12 @@ async function rayernSessionToken(): Promise<string> {
         const backoffMs = retryAfterSec !== null ? Math.min(retryAfterSec, 3600) * 1000 : 60_000
         loginBackoffUntil = Date.now() + backoffMs
       }
-      // Never log credentials or tokens — only the upstream status.
+      // Never log credentials or tokens — only the upstream status and a
+      // short error identifier taken from the upstream error payload.
+      const detail = upstreamErrorDetail(payload)
       throw statusError(
         res.status >= 400 && res.status < 600 ? res.status : 502,
-        `Rayern admin login failed (HTTP ${res.status}); check RAYERN_ADMIN_EMAIL / RAYERN_ADMIN_PASSWORD`,
+        `Rayern admin login failed (HTTP ${res.status}${detail ? `, ${detail}` : ''}); check RAYERN_ADMIN_EMAIL / RAYERN_ADMIN_PASSWORD`,
       )
     }
 

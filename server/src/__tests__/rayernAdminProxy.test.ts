@@ -517,6 +517,54 @@ describe('feedback authorization', () => {
   })
 })
 
+describe('service account login diagnostics', () => {
+  async function freshProxyRequest(email: string, password: string): Promise<{ status: number; text: string }> {
+    process.env.RAYERN_API_BASE_URL = upstreamBase
+    process.env.RAYERN_ADMIN_EMAIL = email
+    process.env.RAYERN_ADMIN_PASSWORD = password
+    vi.resetModules()
+    try {
+      const { default: freshRoutes } = await import('../routes/rayernAdmin')
+      const { authenticate: freshAuth, signAdminToken } = await import('../auth')
+      const token = signAdminToken({ sub: 'a1', email: 'ops@rayern.test', name: 'Ops', role: 'admin', sid: 'admin-session' })
+      const app = express()
+      app.use(express.json())
+      app.use(freshAuth)
+      app.use('/api/v1', freshRoutes)
+      const server = app.listen(0)
+      const port = await listen(server)
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/v1/admin/users`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        return { status: res.status, text: await res.text() }
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+    } finally {
+      process.env.RAYERN_API_BASE_URL = upstreamBase
+      process.env.RAYERN_ADMIN_EMAIL = 'admin@rayern.test'
+      process.env.RAYERN_ADMIN_PASSWORD = 'correct-horse'
+      vi.resetModules()
+    }
+  }
+
+  it('trims a pasted password with surrounding whitespace before login', async () => {
+    const res = await freshProxyRequest(' admin@rayern.test\n', '  correct-horse \n')
+    expect(res.status).toBe(200)
+  })
+
+  it('includes the upstream error code in a failed login message, never the credentials', async () => {
+    const res = await freshProxyRequest('admin@rayern.test', 'wrong-horse')
+    expect(res.status).toBe(502)
+    const payload = JSON.parse(res.text) as { success: boolean; error: { code: string; message: string } }
+    expect(payload.success).toBe(false)
+    expect(payload.error.code).toBe('RAYERN_ADMIN_UNAUTHENTICATED')
+    expect(payload.error.message).toContain('HTTP 401, INVALID_CREDENTIALS')
+    expect(payload.error.message).not.toContain('wrong-horse')
+  })
+})
+
 describe('unconfigured integration', () => {
   it('fails closed with 503 instead of inventing an audience', async () => {
     delete process.env.RAYERN_API_BASE_URL

@@ -111,7 +111,9 @@ export const config = {
      * from these; consent and authorization are still enforced by Rayern.
      */
     adminEmail: trimmed('RAYERN_ADMIN_EMAIL'),
-    adminPassword: process.env.RAYERN_ADMIN_PASSWORD ?? '',
+    // Trim surrounding whitespace: a password pasted with a trailing space,
+    // newline or quotes breaks Rayern's login.
+    adminPassword: trimmed('RAYERN_ADMIN_PASSWORD'),
     timeoutMs: Math.max(5000, Number(process.env.RAYERN_SYNC_TIMEOUT_MS ?? '15000')),
     /**
      * How often the dashboard pulls from Rayern (ms). Default 30 minutes
