@@ -187,6 +187,7 @@ export const config = {
       ? [
           ...new Set([
             'https://admin.rayern.com.ng',
+            'https://rayern-admin-dashboard.vercel.app',
             ...(process.env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
           ]),
         ]

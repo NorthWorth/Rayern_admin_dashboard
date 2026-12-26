@@ -25,11 +25,13 @@ function isProduction(): boolean {
 }
 
 function cookieOptions() {
-  // SameSite=Lax blocks cross-site form posts; Secure is on in production.
+  // In production the dashboard frontend and API are on different sites, so
+  // the session cookie must be SameSite=None (with Secure) or the browser will
+  // not send it back. Local dev stays SameSite=Lax.
   return {
     httpOnly: true,
     secure: isProduction(),
-    sameSite: 'lax' as const,
+    sameSite: (isProduction() ? 'none' : 'lax') as 'none' | 'lax',
     path: '/',
   }
 }

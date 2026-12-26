@@ -114,6 +114,7 @@ describe('CORS policy', () => {
     try {
       const { config } = await import('../config')
       expect(config.corsOrigins).toContain(PRODUCTION_ORIGIN)
+      expect(config.corsOrigins).toContain('https://rayern-admin-dashboard.vercel.app')
       expect(config.corsOrigins).not.toContain('*')
     } finally {
       process.env.NODE_ENV = previousNodeEnv
